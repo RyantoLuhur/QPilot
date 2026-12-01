@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from fastapi import FastAPI, Header, Query, Request
+from fastapi import BackgroundTasks, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -343,9 +343,20 @@ async def queue_stream(
     )
 
 
+def _evaluate_polled_session(session_id: str, queue_now: datetime, config: dict[str, Any]) -> None:
+    try:
+        with get_connection() as conn:
+            evaluate_session(conn, session_id, queue_now, "poll", allow_llm=False, config=config)
+    except Exception:
+        # A background notification/evaluation failure must not affect ETA reads.
+        return
+
+
 @app.get("/api/sessions/{session_id}")
 def get_session_view(
     session_id: str,
+    background_tasks: BackgroundTasks,
+    fast: bool = Query(default=False),
     authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> dict[str, Any]:
     cfg = load_config()
@@ -364,10 +375,13 @@ def get_session_view(
 
         # Layer 1 only inside GET (no LLM)
         if srow["status"] == "active":
-            evaluate_session(conn, session_id, q_now, "poll", allow_llm=False, config=cfg)
-            with conn.cursor() as cur:
-                cur.execute("SELECT * FROM sessions WHERE id = %s", (session_id,))
-                srow = cur.fetchone()
+            if fast:
+                background_tasks.add_task(_evaluate_polled_session, session_id, q_now, cfg)
+            else:
+                evaluate_session(conn, session_id, q_now, "poll", allow_llm=False, config=cfg)
+                with conn.cursor() as cur:
+                    cur.execute("SELECT * FROM sessions WHERE id = %s", (session_id,))
+                    srow = cur.fetchone()
 
         sdict = dict(srow)
         snap, eng_out, resolved = build_snapshot_and_engine(conn, sdict, q_now, cfg, llm_allowed=False)

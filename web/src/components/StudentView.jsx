@@ -133,30 +133,34 @@ export function StudentView({
     const syncSequence = ++queueSyncSequenceRef.current
     setIsQueueSyncing(true)
     try {
-      const [queueState, view, notifRes] = await Promise.all([
-        apiRequest('/api/queue/state', { token: studentToken }),
-        apiRequest(`/api/sessions/${studentSessionId}`, { token: studentToken }),
-        apiRequest(`/api/sessions/${studentSessionId}/notifications`, { token: studentToken }),
-      ])
+      const view = await apiRequest(`/api/sessions/${studentSessionId}?fast=1`, { token: studentToken })
       if (syncSequence !== queueSyncSequenceRef.current) return
-      if (queueState.called_number != null) setLiveCalledNumber(queueState.called_number)
-      else setLiveCalledNumber((current) => current ?? 1)
-      if (Array.isArray(queueState.active_numbers)) setLiveActiveNumbers(queueState.active_numbers)
-      if (queueState.source?.level != null) setLiveSourceLevel(queueState.source.level)
-      if (queueState.freshness) setLiveFreshnessState(queueState.freshness)
-      const qt = formatIsoTime(queueState.queue_time)
-      if (qt) setLiveAsOfText(qt)
-      setFreshnessText(queueState.stale ? 'Older than 5 min' : 'Updated just now')
+      if (view.queue) {
+        if (view.queue.called_number != null) setLiveCalledNumber(view.queue.called_number)
+        else setLiveCalledNumber((current) => current ?? 1)
+        if (Array.isArray(view.queue.active_numbers)) setLiveActiveNumbers(view.queue.active_numbers)
+        if (view.queue.source?.level != null) setLiveSourceLevel(view.queue.source.level)
+        if (view.queue.freshness) setLiveFreshnessState(view.queue.freshness)
+        const qt = formatIsoTime(view.queue.queue_time)
+        if (qt) setLiveAsOfText(qt)
+        setFreshnessText(view.queue.stale ? 'Older than 5 min' : 'Updated just now')
+      }
       if (view.eta) {
         const low = formatIsoTime(view.eta.low)
         const high = formatIsoTime(view.eta.high)
         if (low && high) setLiveEtaText(`${low}–${high}`)
+        else {
+          const point = formatIsoTime(view.eta.point)
+          setLiveEtaText(point ? `Around ${point}` : 'Estimate unavailable')
+        }
         if (view.eta.confidence) {
           const c = view.eta.confidence
           setLiveConfidence(c.charAt(0).toUpperCase() + c.slice(1))
         }
       } else if (view.eta_unavailable_reason === 'number_already_called') {
         setLiveEtaText('Number called')
+      } else {
+        setLiveEtaText('Estimate unavailable')
       }
       if (view.session?.status === 'withdrawn') setIsWithdrawn(true)
       if (view.plan && view.plan.leave_by) {
@@ -181,27 +185,33 @@ export function StudentView({
                 : 'none',
         })
       }
-      if (Array.isArray(notifRes.notifications) && notifRes.notifications.length > 0) {
-        const mapped = notifRes.notifications.map((n) => ({
-          id: n.id,
-          type: n.type,
-          mode: n.mode,
-          color: n.type === 'urgent' || n.type === 'called' ? 'orange' : n.type === 'leave_by' ? 'blue' : 'gray',
-          time: formatIsoTime(n.queue_time) || 'Just now',
-          channel: n.push_status === 'sent' ? 'Web Push + In-app' : 'In-app',
-          text: n.text,
-          why: n.reason,
-        }))
-        if (hasLoadedNotifsRef.current) {
-          const newest = mapped.find((m) => !seenNotifIdsRef.current.has(m.id))
-          if (newest) setModalNotif(newest)
-        }
-        mapped.forEach((m) => seenNotifIdsRef.current.add(m.id))
-        hasLoadedNotifsRef.current = true
-        setNotifications(mapped)
-      }
+      apiRequest(`/api/sessions/${studentSessionId}/notifications`, { token: studentToken })
+        .then((notifRes) => {
+          if (syncSequence !== queueSyncSequenceRef.current || !Array.isArray(notifRes.notifications) || notifRes.notifications.length === 0) return
+          const mapped = notifRes.notifications.map((n) => ({
+            id: n.id,
+            type: n.type,
+            mode: n.mode,
+            color: n.type === 'urgent' || n.type === 'called' ? 'orange' : n.type === 'leave_by' ? 'blue' : 'gray',
+            time: formatIsoTime(n.queue_time) || 'Just now',
+            channel: n.push_status === 'sent' ? 'Web Push + In-app' : 'In-app',
+            text: n.text,
+            why: n.reason,
+          }))
+          if (hasLoadedNotifsRef.current) {
+            const newest = mapped.find((m) => !seenNotifIdsRef.current.has(m.id))
+            if (newest) setModalNotif(newest)
+          }
+          mapped.forEach((m) => seenNotifIdsRef.current.add(m.id))
+          hasLoadedNotifsRef.current = true
+          setNotifications(mapped)
+        })
+        .catch(() => {})
     } catch {
       // Keep last known UI state if backend is offline or unreachable
+      if (syncSequence === queueSyncSequenceRef.current) {
+        setLiveEtaText((current) => current === 'Calculating...' ? 'Estimate unavailable · retrying' : current)
+      }
     } finally {
       if (syncSequence === queueSyncSequenceRef.current) setIsQueueSyncing(false)
     }
