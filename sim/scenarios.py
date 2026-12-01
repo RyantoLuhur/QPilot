@@ -62,7 +62,7 @@ class Scenario:
     def init(scenario_id: str, seed: int, start_time: datetime) -> dict[str, Any]:
         return {
             "scenario_id": scenario_id,
-            "last_issued": 60,
+            "last_issued": 200,
             "student_slip": {"queue_number": 42, "ticket_code": "K7P2QX"},
             "params": {"A": 1, "T": 3.0},
             "initial_called": 1,

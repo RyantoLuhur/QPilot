@@ -117,6 +117,7 @@ export function StaffView({
   const sendStaffAction = (action, number, { skipSync = false } = {}) => {
     if (!isLiveApi) return Promise.resolve({ ok: true, offline: true })
     inFlightRef.current += 1
+    setLastSynced(`Saving (${inFlightRef.current})...`)
     const run = actionChainRef.current.then(async () => {
       try {
         eventSeq.current += 1
