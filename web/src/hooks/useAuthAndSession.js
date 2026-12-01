@@ -5,6 +5,7 @@ const STUDENT_TOKEN_KEY = 'qp_student_token'
 const STUDENT_SESSION_KEY = 'qp_student_session_id'
 const STAFF_TOKEN_KEY = 'qp_staff_token'
 const DEMO_SESSION_KEY = 'qp_demo_session_id'
+const AUTH_DEMO_SESSION_KEY = 'qp_auth_demo_session_id'
 
 const MOCK_TICKET_DB = {
   K7P2QX: 42,
@@ -14,17 +15,26 @@ const MOCK_TICKET_DB = {
 }
 
 export function useAuthAndSession() {
+  const [demoSessionId, setDemoSessionId] = useState(() => {
+    const fromUrl = new URLSearchParams(window.location.search).get('demo')
+    const targetId = fromUrl || localStorage.getItem(DEMO_SESSION_KEY)
+    const tokenDemoId = localStorage.getItem(AUTH_DEMO_SESSION_KEY)
+    if (targetId && tokenDemoId !== targetId) {
+      // Auth tokens are queue-scoped. Do not reuse credentials from a different
+      // demo queue just because its ID is shown in the current URL.
+      localStorage.removeItem(STAFF_TOKEN_KEY)
+      localStorage.removeItem(STUDENT_TOKEN_KEY)
+      localStorage.removeItem(STUDENT_SESSION_KEY)
+      localStorage.removeItem('qp_queue_number')
+      localStorage.removeItem(AUTH_DEMO_SESSION_KEY)
+    }
+    if (fromUrl) localStorage.setItem(DEMO_SESSION_KEY, fromUrl)
+    return targetId
+  })
+
   const [studentToken, setStudentToken] = useState(() => localStorage.getItem(STUDENT_TOKEN_KEY))
   const [studentSessionId, setStudentSessionId] = useState(() => localStorage.getItem(STUDENT_SESSION_KEY))
   const [staffToken, setStaffToken] = useState(() => localStorage.getItem(STAFF_TOKEN_KEY))
-  const [demoSessionId, setDemoSessionId] = useState(() => {
-    const fromUrl = new URLSearchParams(window.location.search).get('demo')
-    if (fromUrl) {
-      localStorage.setItem(DEMO_SESSION_KEY, fromUrl)
-      return fromUrl
-    }
-    return localStorage.getItem(DEMO_SESSION_KEY)
-  })
 
   // A deployment/database change can invalidate previously saved tokens.
   // Drop those credentials so protected pages redirect to sign-in instead of
@@ -100,6 +110,9 @@ export function useAuthAndSession() {
         if (res.demo_session_id) updateDemoSessionId(res.demo_session_id)
         localStorage.setItem(STUDENT_TOKEN_KEY, res.token)
         localStorage.setItem(STUDENT_SESSION_KEY, res.session_id)
+        if (res.demo_session_id ?? demoSessionId) {
+          localStorage.setItem(AUTH_DEMO_SESSION_KEY, res.demo_session_id ?? demoSessionId)
+        }
         localStorage.setItem('qp_claimed_code', cleaned)
         localStorage.setItem('qp_queue_number', String(res.queue_number))
         setStudentToken(res.token)
@@ -140,6 +153,9 @@ export function useAuthAndSession() {
         if (res.demo_session_id) updateDemoSessionId(res.demo_session_id)
         localStorage.setItem(STUDENT_TOKEN_KEY, res.token)
         localStorage.setItem(STUDENT_SESSION_KEY, res.session_id)
+        if (res.demo_session_id ?? demoSessionId) {
+          localStorage.setItem(AUTH_DEMO_SESSION_KEY, res.demo_session_id ?? demoSessionId)
+        }
         localStorage.setItem('qp_queue_number', String(res.queue_number))
         setStudentToken(res.token)
         setStudentSessionId(res.session_id)
@@ -175,6 +191,9 @@ export function useAuthAndSession() {
         })
         if (res.demo_session_id) updateDemoSessionId(res.demo_session_id)
         localStorage.setItem(STAFF_TOKEN_KEY, res.token)
+        if (res.demo_session_id ?? demoSessionId) {
+          localStorage.setItem(AUTH_DEMO_SESSION_KEY, res.demo_session_id ?? demoSessionId)
+        }
         setStaffToken(res.token)
         return { ok: true, token: res.token }
       } catch (err) {
