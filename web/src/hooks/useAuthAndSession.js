@@ -53,6 +53,27 @@ export function useAuthAndSession() {
     setDemoSessionId(nextId)
   }, [])
 
+  // Verify a stored demo session before the app uses it. A stale id (expired queue,
+  // or one left over from a database swap) makes the server silently create a new
+  // queue, which is how the staff and student windows end up on different numbers.
+  // Calling the session endpoint with the stored id returns the canonical id.
+  useEffect(() => {
+    let cancelled = false
+    const existing = localStorage.getItem(DEMO_SESSION_KEY)
+    if (!existing) return undefined
+    apiRequest('/api/demo/session', { demoSessionId: existing })
+      .then((res) => {
+        if (cancelled) return
+        if (res?.demo_session_id) updateDemoSessionId(res.demo_session_id)
+      })
+      .catch(() => {
+        // Backend unreachable: keep the stored id and let the app continue.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [updateDemoSessionId])
+
   const claimTicket = useCallback(
     async (code) => {
       const cleaned = code.trim().toUpperCase()
@@ -102,6 +123,7 @@ export function useAuthAndSession() {
           body: { ticket_code: cleaned },
           demoSessionId,
         })
+        if (res.demo_session_id) updateDemoSessionId(res.demo_session_id)
         localStorage.setItem(STUDENT_TOKEN_KEY, res.token)
         localStorage.setItem(STUDENT_SESSION_KEY, res.session_id)
         localStorage.setItem('qp_queue_number', String(res.queue_number))
@@ -125,7 +147,7 @@ export function useAuthAndSession() {
         return { ok: true, token, sessionId: sid, queueNumber, code: cleaned }
       }
     },
-    [demoSessionId],
+    [demoSessionId, updateDemoSessionId],
   )
 
   const loginStaff = useCallback(

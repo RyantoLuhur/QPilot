@@ -5,14 +5,13 @@ import { Button } from '@astryxdesign/core/Button'
 import { Text } from '@astryxdesign/core/Text'
 import { RoleHeader, PageContainer } from '../components/SharedChrome.jsx'
 import { StaffView } from '../components/StaffView.jsx'
+import { buildStudentJoinUrl } from '../lib/shareUrl.js'
 
 export function StaffPage({ staffToken, demoSessionId, onSignOut, onHome }) {
   const [calledNumber, setCalledNumber] = useState(1)
   const [copied, setCopied] = useState(false)
 
-  const studentJoinUrl = demoSessionId
-    ? `${window.location.origin}/student/login?demo=${encodeURIComponent(demoSessionId)}`
-    : `${window.location.origin}/student/login`
+  const studentJoinUrl = buildStudentJoinUrl(demoSessionId)
 
   return (
     <VStack gap={0} width="100%">

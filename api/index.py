@@ -200,6 +200,7 @@ def auth_student_resume(
         "queue_id": queue_id,
         "queue_number": int(srow["queue_number"]),
         "status": srow["status"],
+        "demo_session_id": queue_id if is_demo_mode() else None,
     }
 
 

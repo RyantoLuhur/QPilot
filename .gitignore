@@ -4,7 +4,7 @@
 *.pem
 *.key
 .agents
-
+.impeccable
 # Python
 __pycache__/
 *.py[cod]
@@ -28,3 +28,5 @@ Thumbs.db
 .vscode/
 .idea/
 ~$*.xlsx
+
+.vercel
