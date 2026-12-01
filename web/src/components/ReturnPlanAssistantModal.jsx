@@ -31,6 +31,8 @@ export function ReturnPlanAssistantModal({
   registeredNumber,
   numbersAhead,
   parsedPlan,
+  studentToken,
+  studentSessionId,
   onPlanResolved,
   onAcceptEarlyLeave,
   onDeclineEarlyLeave,
@@ -46,8 +48,8 @@ export function ReturnPlanAssistantModal({
         onClick={() => onOpenChange(true)}
         style={{
           position: 'fixed',
-          bottom: '24px',
-          right: '24px',
+          bottom: '20px',
+          right: '20px',
           zIndex: 40,
           borderRadius: '9999px',
         }}
@@ -56,13 +58,12 @@ export function ReturnPlanAssistantModal({
       <Dialog
         isOpen={isOpen}
         onOpenChange={onOpenChange}
-        width={520}
-        maxHeight="82dvh"
+        width={480}
+        maxHeight="85dvh"
         purpose="info"
-        padding={5}
-        position={{ bottom: 24, end: 24 }}
+        padding={4}
       >
-        <VStack gap={4} width="100%">
+        <VStack gap={3} width="100%" minWidth={0}>
           <DialogHeader
             title="QueuePilot AI Assistant"
             subtitle="Context-aware return planning and queue Q&A"
@@ -74,6 +75,8 @@ export function ReturnPlanAssistantModal({
             registeredNumber={registeredNumber}
             numbersAhead={numbersAhead}
             parsedPlan={parsedPlan}
+            studentToken={studentToken}
+            studentSessionId={studentSessionId}
             onPlanResolved={onPlanResolved}
             onAcceptEarlyLeave={onAcceptEarlyLeave}
             onDeclineEarlyLeave={onDeclineEarlyLeave}

@@ -33,6 +33,8 @@ export function ReturnPlanChat({
   registeredNumber,
   numbersAhead,
   parsedPlan,
+  studentToken,
+  studentSessionId,
   onPlanResolved,
   onAcceptEarlyLeave,
   onDeclineEarlyLeave,
@@ -89,6 +91,37 @@ export function ReturnPlanChat({
       text,
     })
     setDraft('')
+
+    // 0. Greetings, thanks, and help
+    if (/^(?:hi|hello|hey|yo|good\s*(?:morning|afternoon|evening)|halo|hai)[!?. ]*$/i.test(text)) {
+      const statusPart = parsedPlan
+        ? `Your current leave-by time is ${parsedPlan.leaveByText} (safe arrival ${parsedPlan.safeArrivalText}).`
+        : 'Tell me where you are or when you are free, and I will calculate when to head back.'
+      appendMessage('a', {
+        sender: 'assistant',
+        time: nowLabel,
+        text: `Hi! I am watching Ticket #${registeredNumber} (counter at #${currentCalled}, ${numbersAhead} ahead). ${statusPart}`,
+      })
+      return
+    }
+
+    if (/^(?:thanks?|thank you|ty|ok|okay|cool|got it|nice)[!?. ]*$/i.test(text)) {
+      appendMessage('a', {
+        sender: 'assistant',
+        time: nowLabel,
+        text: `Anytime! I will keep monitoring Ticket #${registeredNumber} and alert you if the queue pace shifts.`,
+      })
+      return
+    }
+
+    if (/\b(?:help|what can you do|how does this work)\b/i.test(text)) {
+      appendMessage('a', {
+        sender: 'assistant',
+        time: nowLabel,
+        text: 'You can tell me your schedule or campus block (for example "Lunch at D6 until 3:20"), ask "what if" questions ("What if I stop by Library for 10 min?"), check queue status, or withdraw if you cannot collect today.',
+      })
+      return
+    }
 
     // 1. Handle conflict negotiation reply if currently negotiating
     if (parsedPlan?.conflictState === 'negotiating') {
@@ -256,7 +289,34 @@ export function ReturnPlanChat({
       return
     }
 
-    // Case D: Unclear input (e.g. typo with no recognizable time or campus location)
+    // Case D: Unclear input -> if live API is connected, let backend agent handle it; otherwise guide user
+    if (studentToken && studentSessionId && !studentToken.startsWith('stu_')) {
+      import('../api/client.js').then(({ apiRequest }) => {
+        apiRequest(`/api/sessions/${studentSessionId}/message`, {
+          method: 'POST',
+          token: studentToken,
+          body: { text },
+        })
+          .then((res) => {
+            if (res?.reply) {
+              appendMessage('a', {
+                sender: 'assistant',
+                time: 'Just now',
+                text: res.reply,
+              })
+            }
+          })
+          .catch(() => {
+            appendMessage('a', {
+              sender: 'assistant',
+              time: nowLabel,
+              text: 'I did not quite catch your timing or location. Try something like "Lunch at D6 until 3:20", "Block C, 10 min walk", or ask "What if I take 15 min?".',
+            })
+          })
+      })
+      return
+    }
+
     appendMessage('a', {
       sender: 'assistant',
       time: nowLabel,
@@ -265,15 +325,15 @@ export function ReturnPlanChat({
   }
 
   return (
-    <VStack gap={3} width="100%">
-      <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+    <VStack gap={3} width="100%" minWidth={0}>
+      <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2} width="100%">
         <Text type="supporting" color="secondary">
           Ask about your schedule, campus walk, or "what if" scenarios.
         </Text>
         <Token label="Context-aware" color="blue" size="sm" />
       </HStack>
 
-      <ScrollableArea ref={scrollRef} label="Return Plan Assistant conversation" height={260} padding={2}>
+      <ScrollableArea ref={scrollRef} label="Return Plan Assistant conversation" width="100%" height={240} padding={2}>
         <ChatMessageList density="compact" align="top">
           {messages.map((msg) => (
             <ChatMessage key={msg.id} sender={msg.sender}>

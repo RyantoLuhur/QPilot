@@ -790,6 +790,8 @@ export function StudentView({
         registeredNumber={registeredNumber}
         numbersAhead={numbersAhead}
         parsedPlan={parsedPlan}
+        studentToken={studentToken}
+        studentSessionId={studentSessionId}
         onPlanResolved={handleAssistantPlanResolved}
         onAcceptEarlyLeave={handleAcceptEarlyLeave}
         onDeclineEarlyLeave={handleDeclineEarlyLeave}
