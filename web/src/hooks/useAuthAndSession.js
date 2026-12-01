@@ -1,0 +1,164 @@
+import { useState, useCallback } from 'react'
+import { apiRequest, ApiClientError } from '../api/client.js'
+
+const STUDENT_TOKEN_KEY = 'qp_student_token'
+const STUDENT_SESSION_KEY = 'qp_student_session_id'
+const STAFF_TOKEN_KEY = 'qp_staff_token'
+const DEMO_SESSION_KEY = 'qp_demo_session_id'
+
+const MOCK_TICKET_DB = {
+  K7P2QX: 42,
+  M3NQ9R: 38,
+  B8XW2T: 51,
+  P4YZ6K: 29,
+}
+
+export function useAuthAndSession() {
+  const [studentToken, setStudentToken] = useState(() => localStorage.getItem(STUDENT_TOKEN_KEY))
+  const [studentSessionId, setStudentSessionId] = useState(() => localStorage.getItem(STUDENT_SESSION_KEY))
+  const [staffToken, setStaffToken] = useState(() => localStorage.getItem(STAFF_TOKEN_KEY))
+  const [demoSessionId, setDemoSessionId] = useState(() => localStorage.getItem(DEMO_SESSION_KEY))
+
+  const updateDemoSessionId = useCallback((nextId) => {
+    if (!nextId) return
+    localStorage.setItem(DEMO_SESSION_KEY, nextId)
+    setDemoSessionId(nextId)
+  }, [])
+
+  const claimTicket = useCallback(
+    async (code) => {
+      const cleaned = code.trim().toUpperCase()
+      try {
+        const res = await apiRequest('/api/auth/student/claim', {
+          method: 'POST',
+          body: { ticket_code: cleaned },
+          demoSessionId,
+        })
+        if (res.demo_session_id) updateDemoSessionId(res.demo_session_id)
+        localStorage.setItem(STUDENT_TOKEN_KEY, res.token)
+        localStorage.setItem(STUDENT_SESSION_KEY, res.session_id)
+        localStorage.setItem('qp_claimed_code', cleaned)
+        localStorage.setItem('qp_queue_number', String(res.queue_number))
+        setStudentToken(res.token)
+        setStudentSessionId(res.session_id)
+        return { ok: true, token: res.token, sessionId: res.session_id, queueNumber: res.queue_number, code: cleaned }
+      } catch (err) {
+        if (err instanceof ApiClientError && err.code !== 'backend_unavailable') {
+          return { ok: false, error: err.message }
+        }
+        // Offline / Vite-only fallback
+        const queueNumber = MOCK_TICKET_DB[cleaned]
+        if (!queueNumber) {
+          return { ok: false, error: 'Ticket code not found or already claimed.' }
+        }
+        const token = 'stu_' + cleaned + '_local'
+        const sid = 'local-' + cleaned
+        localStorage.setItem(STUDENT_TOKEN_KEY, token)
+        localStorage.setItem(STUDENT_SESSION_KEY, sid)
+        localStorage.setItem('qp_claimed_code', cleaned)
+        localStorage.setItem('qp_queue_number', String(queueNumber))
+        setStudentToken(token)
+        setStudentSessionId(sid)
+        return { ok: true, token, sessionId: sid, queueNumber, code: cleaned }
+      }
+    },
+    [demoSessionId, updateDemoSessionId],
+  )
+
+  const resumeStudent = useCallback(
+    async (code) => {
+      const cleaned = code.trim().toUpperCase()
+      try {
+        const res = await apiRequest('/api/auth/student/resume', {
+          method: 'POST',
+          body: { ticket_code: cleaned },
+          demoSessionId,
+        })
+        localStorage.setItem(STUDENT_TOKEN_KEY, res.token)
+        localStorage.setItem(STUDENT_SESSION_KEY, res.session_id)
+        localStorage.setItem('qp_queue_number', String(res.queue_number))
+        setStudentToken(res.token)
+        setStudentSessionId(res.session_id)
+        return { ok: true, token: res.token, sessionId: res.session_id, queueNumber: res.queue_number, code: cleaned }
+      } catch (err) {
+        if (err instanceof ApiClientError && err.code !== 'backend_unavailable') {
+          return { ok: false, error: err.message }
+        }
+        const savedCode = localStorage.getItem('qp_claimed_code')
+        if (cleaned !== savedCode) {
+          return { ok: false, error: 'Session code not found. Claim your ticket to start a new session.' }
+        }
+        const queueNumber = Number(localStorage.getItem('qp_queue_number'))
+        const token = 'stu_resumed_' + cleaned
+        const sid = localStorage.getItem(STUDENT_SESSION_KEY) || 'local-' + cleaned
+        localStorage.setItem(STUDENT_TOKEN_KEY, token)
+        setStudentToken(token)
+        setStudentSessionId(sid)
+        return { ok: true, token, sessionId: sid, queueNumber, code: cleaned }
+      }
+    },
+    [demoSessionId],
+  )
+
+  const loginStaff = useCallback(
+    async (code) => {
+      const trimmed = code.trim()
+      try {
+        const res = await apiRequest('/api/auth/staff/login', {
+          method: 'POST',
+          body: { code: trimmed },
+          demoSessionId,
+        })
+        if (res.demo_session_id) updateDemoSessionId(res.demo_session_id)
+        localStorage.setItem(STAFF_TOKEN_KEY, res.token)
+        setStaffToken(res.token)
+        return { ok: true, token: res.token }
+      } catch (err) {
+        if (err instanceof ApiClientError && err.code !== 'backend_unavailable') {
+          return { ok: false, error: err.message }
+        }
+        if (trimmed.toUpperCase() !== 'STAFF-DEMO' && trimmed.toUpperCase() !== 'DEMO-STAFF') {
+          return { ok: false, error: 'Code not correct' }
+        }
+        const token = 'stf_local_demo'
+        localStorage.setItem(STAFF_TOKEN_KEY, token)
+        setStaffToken(token)
+        return { ok: true, token }
+      }
+    },
+    [demoSessionId, updateDemoSessionId],
+  )
+
+  const signOutStudent = useCallback(async () => {
+    const tok = localStorage.getItem(STUDENT_TOKEN_KEY)
+    if (tok && !tok.startsWith('stu_')) {
+      apiRequest('/api/auth/logout', { method: 'POST', token: tok }).catch(() => {})
+    }
+    localStorage.removeItem(STUDENT_TOKEN_KEY)
+    localStorage.removeItem(STUDENT_SESSION_KEY)
+    setStudentToken(null)
+    setStudentSessionId(null)
+  }, [])
+
+  const signOutStaff = useCallback(async () => {
+    const tok = localStorage.getItem(STAFF_TOKEN_KEY)
+    if (tok && !tok.startsWith('stf_')) {
+      apiRequest('/api/auth/logout', { method: 'POST', token: tok }).catch(() => {})
+    }
+    localStorage.removeItem(STAFF_TOKEN_KEY)
+    setStaffToken(null)
+  }, [])
+
+  return {
+    studentToken,
+    studentSessionId,
+    staffToken,
+    demoSessionId,
+    updateDemoSessionId,
+    claimTicket,
+    resumeStudent,
+    loginStaff,
+    signOutStudent,
+    signOutStaff,
+  }
+}

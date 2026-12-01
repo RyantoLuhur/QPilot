@@ -1,0 +1,73 @@
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from agent.number_check import check_numbers
+from agent.parse import parse_constraints
+from notify.templates import render_template
+from sessions.service import normalize_ticket_code
+from sim.scenarios import Scenario
+from state.resolver import resolve_queue_state, validate_student_report
+
+KL = ZoneInfo("Asia/Kuala_Lumpur")
+
+
+def test_ticket_code_normalization():
+    assert normalize_ticket_code(" k7p 2qx ") == "K7P2QX"
+    assert normalize_ticket_code("K7P0QX") is None  # '0' excluded
+    assert normalize_ticket_code("SHORT") is None
+
+
+def test_number_check_blocks_invented_numbers():
+    allowed = {"42", "27", "3:17", "15"}
+    assert check_numbers("Ticket #42: counter at #27, leave by 3:17 PM.", allowed) is True
+    assert check_numbers("Leave by 3:99 PM, 99 ahead.", allowed) is False
+
+
+def test_parse_constraints_campus_and_intents():
+    now = datetime(2026, 12, 8, 15, 0, tzinfo=KL)
+    p1 = parse_constraints("Class at Block C until 3:30", now)
+    assert p1.intent == "return_plan"
+    assert p1.available_from_local == "15:30"
+    assert p1.travel_minutes == 10
+    assert p1.location_label == "Block C"
+
+    p2 = parse_constraints("I can't collect today, withdraw", now)
+    assert p2.intent == "withdraw"
+
+    p3 = parse_constraints("How many numbers ahead?", now)
+    assert p3.intent == "question"
+
+
+def test_student_report_validation_and_source_priority():
+    assert validate_student_report("28", 27, 60) == (False, None, "not_integer")
+    assert validate_student_report(25, 27, 60) == (False, None, "lower_than_known")
+    assert validate_student_report(50, 27, 60, plausible_jump=15) == (False, None, "implausible_jump")
+    assert validate_student_report(65, 55, 60, plausible_jump=15) == (False, None, "above_last_issued")
+    assert validate_student_report(30, 27, 60) == (True, 30, None)
+
+    now = datetime(2026, 12, 8, 15, 10, tzinfo=KL)
+    events = [
+        {"type": "called", "source_level": 1, "queue_number": 29, "occurred_at": now - timedelta(minutes=1), "accepted": True},
+        {"type": "student_report", "source_level": 2, "queue_number": 31, "occurred_at": now - timedelta(seconds=10), "accepted": True},
+    ]
+    resolved = resolve_queue_state(events, now)
+    assert resolved.called_number == 29
+    assert resolved.source_level == 1
+
+    # Conflicting level-2 reports when no fresher trusted source exists
+    conflict_events = [
+        {"type": "student_report", "source_level": 2, "queue_number": 30, "occurred_at": now - timedelta(minutes=2), "accepted": True},
+        {"type": "student_report", "source_level": 2, "queue_number": 34, "occurred_at": now - timedelta(minutes=1), "accepted": True},
+    ]
+    resolved_c = resolve_queue_state(conflict_events, now)
+    assert resolved_c.reports_conflict is True
+    assert resolved_c.called_number == 30
+
+
+def test_sim_demo_flow_and_templates():
+    now = datetime(2026, 12, 8, 15, 0, tzinfo=KL)
+    evs = Scenario.events_between("demo_flow", 42, now, now, now + timedelta(minutes=20))
+    assert len(evs) > 5
+    msg = render_template("possible_missed", queue_number=42)
+    assert "may have been missed" in msg
+    assert "forfeited" not in msg

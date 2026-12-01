@@ -1,0 +1,53 @@
+timezone: "Asia/Kuala_Lumpur"
+
+# Queue Engine prior & estimation (Appendix A.1 - A.4)
+A: 3
+T: 3.0
+W: 10
+k0: 5
+spread: 0.30
+k_f: 4
+possible_missed_offset: 4
+
+# Return Plan buffers (minutes)
+buffer_minutes:
+  minimal: 2
+  normal: 5
+  extra: 10
+
+# Rules Gate thresholds (Appendix A.5 & Backend PRD 9.3)
+lead: 5
+urgent_m: 3
+urgent_before_dsafe: 5
+inform_shift: 5
+silent_shift: 3
+inform_m: 10
+replan_shift: 5
+replan_lambda_change: 0.30
+max_negotiation_shift: 15
+
+# Notifications & State resolver
+min_gap_minutes: 3
+staleness_limit_minutes: 5
+aging_after_minutes: 2
+plausible_jump: 15
+skip_auto_advance: true
+
+# Auth & Demo TTLs
+student_token_ttl_hours: 12
+staff_token_ttl_hours: 8
+demo_queue_ttl_hours: 24
+
+# Cost & Abuse Caps (Backend PRD 9.6)
+llm_calls_per_session: 5
+llm_calls_per_ip_hour: 20
+llm_calls_per_day: 500
+messages_per_session_10m: 10
+max_message_length: 500
+llm_timeout_seconds: 8
+
+# Watch & Tick
+event_eval_cap: 20
+tick_max_sessions: 50
+tick_time_budget_seconds: 20
+watch_mode: "agent"
