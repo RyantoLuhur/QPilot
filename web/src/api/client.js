@@ -30,6 +30,9 @@ export async function apiRequest(path, { method = 'GET', body, token, demoSessio
   const data = await res.json()
   if (!res.ok) {
     const err = data?.error || {}
+    if (res.status === 401 && token && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('qp:auth-invalid'))
+    }
     throw new ApiClientError(
       res.status,
       err.code || 'request_failed',
@@ -88,6 +91,9 @@ export function subscribeQueueRealtime({ token, onUpdate }) {
         onUpdate({})
       }
     })
+    // EventSource retries failed connections forever by default. Auth failures
+    // cannot recover without a fresh login, so let polling handle recovery.
+    es.onerror = () => es.close()
     cleanups.push(() => es.close())
   }
 
