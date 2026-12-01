@@ -26,6 +26,20 @@ export function useAuthAndSession() {
     return localStorage.getItem(DEMO_SESSION_KEY)
   })
 
+  // A deployment/database change can invalidate previously saved tokens.
+  // Drop those credentials so protected pages redirect to sign-in instead of
+  // polling the API with the same rejected token forever.
+  useEffect(() => {
+    const handleInvalidAuth = () => {
+      localStorage.removeItem(STAFF_TOKEN_KEY)
+      localStorage.removeItem(STUDENT_TOKEN_KEY)
+      setStaffToken(null)
+      setStudentToken(null)
+    }
+    window.addEventListener('qp:auth-invalid', handleInvalidAuth)
+    return () => window.removeEventListener('qp:auth-invalid', handleInvalidAuth)
+  }, [])
+
   // If browser still holds an old offline mock token (stf_ / stu_) while backend is live, clear it
   useEffect(() => {
     const hasMockStaff = staffToken?.startsWith('stf_')
