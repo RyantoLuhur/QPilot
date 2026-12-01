@@ -69,9 +69,9 @@ export function StudentView({
   const [liveAsOfText, setLiveAsOfText] = useState(() =>
     new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }),
   )
-  const [liveActiveNumbers, setLiveActiveNumbers] = useState([1])
+  const [liveActiveNumbers, setLiveActiveNumbers] = useState([])
 
-  const currentCalled = demoCalledNumber ?? liveCalledNumber ?? 1
+  const currentCalled = demoCalledNumber ?? liveActiveNumbers[0] ?? liveCalledNumber ?? 1
   const claimedNum = queueNumber ? String(queueNumber) : null
   const registeredNumber = isDemo ? (demoRegisteredNumber ? String(demoRegisteredNumber) : '42') : claimedNum
 
@@ -129,12 +129,12 @@ export function StudentView({
         apiRequest(`/api/sessions/${studentSessionId}/notifications`, { token: studentToken }),
       ])
       if (view.queue) {
-        if (view.queue.called_number != null) setLiveCalledNumber(view.queue.called_number)
+        const activeNumbers = Array.isArray(view.queue.active_numbers) ? view.queue.active_numbers : []
+        setLiveActiveNumbers(activeNumbers)
+        const servingNumber = activeNumbers[0] ?? view.queue.called_number
+        if (servingNumber != null) setLiveCalledNumber(servingNumber)
         if (view.queue.source?.level != null) setLiveSourceLevel(view.queue.source.level)
         if (view.queue.freshness) setLiveFreshnessState(view.queue.freshness)
-        if (Array.isArray(view.queue.active_numbers) && view.queue.active_numbers.length > 0) {
-          setLiveActiveNumbers(view.queue.active_numbers)
-        }
         const qt = formatIsoTime(view.queue.queue_time)
         if (qt) setLiveAsOfText(qt)
         setFreshnessText(view.queue.stale ? 'Older than 5 min' : 'Updated just now')
