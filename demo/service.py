@@ -12,7 +12,10 @@ from watch.pipeline import evaluate_session
 
 def compute_virtual_now(demo_run: dict[str, Any], real_now: datetime) -> datetime:
     if demo_run["status"] != "playing":
-        return demo_run["virtual_base"]
+        # A paused demo keeps its queue numbers frozen, but the clock follows wall
+        # time. Otherwise staff/student views show an "as of" time from whenever
+        # the queue was created, and the ETA window looks hours/days off.
+        return real_now
     elapsed = (real_now - demo_run["real_base"]).total_seconds()
     return demo_run["virtual_base"] + timedelta(seconds=elapsed * int(demo_run["speed"]))
 
@@ -110,14 +113,16 @@ def advance_demo_queue(conn: Any, queue_id: str, config: dict[str, Any]) -> dict
             return {"clock": None, "applied": 0, "decisions": []}
         d = dict(drow)
 
+    real_now = datetime.now(timezone.utc)
+    vnow = compute_virtual_now(d, real_now)
+
     if d["status"] != "playing":
         return {
-            "clock": {"status": d["status"], "speed": d["speed"], "virtual_now": d["virtual_base"].isoformat()},
+            "clock": {"status": d["status"], "speed": d["speed"], "virtual_now": vnow.isoformat()},
             "applied": 0,
             "decisions": [],
         }
 
-    vnow = compute_virtual_now(d, datetime.now(timezone.utc))
     start_time = d["created_at"]
     events = Scenario.events_between(d["scenario_id"], int(d["seed"]), start_time, d["applied_through"], vnow)
 
@@ -162,9 +167,11 @@ def control_demo_queue(
 
     if action == "play":
         with conn.cursor() as cur:
+            # Resume from now and skip events that would have fired while paused,
+            # so pressing Play does not burst a backlog of calls into the queue.
             cur.execute(
-                "UPDATE demo_runs SET status = 'playing', virtual_base = %s, real_base = %s WHERE queue_id = %s",
-                (vnow, real_now, queue_id),
+                "UPDATE demo_runs SET status = 'playing', virtual_base = %s, real_base = %s, applied_through = %s WHERE queue_id = %s",
+                (vnow, real_now, vnow, queue_id),
             )
     elif action == "pause":
         with conn.cursor() as cur:
