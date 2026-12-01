@@ -113,7 +113,7 @@ export function StaffView({
   }, [isLiveApi, isDemo, staffToken, syncStaffState])
 
   const sendStaffAction = async (action, number) => {
-    if (!isLiveApi) return null
+    if (!isLiveApi) return { ok: true, offline: true }
     try {
       eventSeq.current += 1
       const clientActionId = crypto.randomUUID ? crypto.randomUUID() : `act-${eventSeq.current}`
@@ -124,9 +124,11 @@ export function StaffView({
       })
       broadcastQueueSync({ action, number: res?.number ?? number ?? null })
       await syncStaffState()
-      return res
-    } catch {
-      return null
+      return { ok: true, data: res }
+    } catch (err) {
+      setActionNotice(err?.message || 'Action failed on server.')
+      await syncStaffState()
+      return { ok: false, error: err?.message }
     }
   }
 
@@ -138,8 +140,14 @@ export function StaffView({
     ])
   }
 
-  const handleCallNext = () => {
-    sendStaffAction('call_next')
+  const handleCallNext = async () => {
+    if (isLiveApi) {
+      const res = await sendStaffAction('call_next')
+      if (res?.ok && res.data?.number != null) {
+        setActionNotice(`Called #${res.data.number} at ${counterId}.`)
+      }
+      return
+    }
     const next = calledNumber + 1
     setCalledNumber(next)
     setSkipInput(String(next))
@@ -237,12 +245,14 @@ export function StaffView({
                 label="Reset (#27)"
                 variant="ghost"
                 size="sm"
-                onClick={() => {
-                  sendStaffAction('reset', 27)
-                  setCalledNumber(27)
-                  setSkipInput('27')
-                  setActiveServing([25, 26, 27])
-                  setActionNotice('Queue reset to #27.')
+                onClick={async () => {
+                  const res = await sendStaffAction('reset', 27)
+                  if (!isLiveApi || res?.ok) {
+                    setCalledNumber(27)
+                    setSkipInput('27')
+                    setActiveServing([25, 26, 27])
+                    setActionNotice('Queue reset to #27.')
+                  }
                 }}
               />
             )}
