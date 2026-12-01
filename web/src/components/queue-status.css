@@ -1,0 +1,17 @@
+.qp-sync-skeleton {
+  display: inline-block;
+  flex: 0 0 auto;
+  vertical-align: middle;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #e8edf3 20%, #f5f7fa 40%, #e8edf3 60%);
+  background-size: 200% 100%;
+  animation: qp-sync-shimmer 1.2s ease-in-out infinite;
+}
+
+@keyframes qp-sync-shimmer {
+  to { background-position: -200% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qp-sync-skeleton { animation: none; }
+}

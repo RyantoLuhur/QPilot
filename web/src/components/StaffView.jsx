@@ -164,7 +164,6 @@ export function StaffView({
     pushEvent(`Called #${optimisticNext}`, `${counterId} · Called from desk`)
 
     if (isLiveApi) {
-      broadcastQueueSync({ action: 'call_next', number: optimisticNext })
       const res = await sendStaffAction('call_next', null, { skipSync: true })
       if (!res?.ok) {
         setCalledNumber(prevCalled)

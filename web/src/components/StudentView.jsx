@@ -21,6 +21,7 @@ import {
 import { ReturnPlanAssistantModal } from './ReturnPlanAssistantModal.jsx'
 import { buildReturnPlanFromParts } from './returnPlanUtils.js'
 import { apiRequest, ApiClientError, subscribeQueueRealtime, urlBase64ToUint8Array } from '../api/client.js'
+import './queue-status.css'
 
 const SAMPLE_NOTIFICATIONS = [
   {
@@ -52,6 +53,10 @@ function formatIsoTime(isoStr) {
   return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
 }
 
+function SyncSkeleton({ width, height }) {
+  return <span className="qp-sync-skeleton" style={{ width, height }} aria-hidden="true" />
+}
+
 export function StudentView({
   isDemo = false,
   demoCalledNumber,
@@ -66,12 +71,13 @@ export function StudentView({
   const [liveConfidence, setLiveConfidence] = useState('Medium')
   const [liveFreshnessState, setLiveFreshnessState] = useState('fresh')
   const [liveEtaText, setLiveEtaText] = useState('Calculating...')
+  const [isQueueSyncing, setIsQueueSyncing] = useState(false)
   const [liveAsOfText, setLiveAsOfText] = useState(() =>
     new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }),
   )
-  const [liveActiveNumbers, setLiveActiveNumbers] = useState([1])
+  const [liveActiveNumbers, setLiveActiveNumbers] = useState([])
 
-  const currentCalled = demoCalledNumber ?? liveCalledNumber ?? 1
+  const currentCalled = demoCalledNumber ?? liveCalledNumber ?? (isLiveApi ? 0 : 1)
   const claimedNum = queueNumber ? String(queueNumber) : null
   const registeredNumber = isDemo ? (demoRegisteredNumber ? String(demoRegisteredNumber) : '42') : claimedNum
 
@@ -120,25 +126,27 @@ export function StudentView({
   const [modalNotif, setModalNotif] = useState(null)
   const seenNotifIdsRef = useRef(new Set(notifications.map((n) => n.id)))
   const hasLoadedNotifsRef = useRef(false)
+  const queueSyncSequenceRef = useRef(0)
 
   const refreshSession = useCallback(async () => {
     if (!isLiveApi) return
+    const syncSequence = ++queueSyncSequenceRef.current
+    setIsQueueSyncing(true)
     try {
-      const [view, notifRes] = await Promise.all([
+      const [queueState, view, notifRes] = await Promise.all([
+        apiRequest('/api/queue/state', { token: studentToken }),
         apiRequest(`/api/sessions/${studentSessionId}`, { token: studentToken }),
         apiRequest(`/api/sessions/${studentSessionId}/notifications`, { token: studentToken }),
       ])
-      if (view.queue) {
-        if (view.queue.called_number != null) setLiveCalledNumber(view.queue.called_number)
-        if (view.queue.source?.level != null) setLiveSourceLevel(view.queue.source.level)
-        if (view.queue.freshness) setLiveFreshnessState(view.queue.freshness)
-        if (Array.isArray(view.queue.active_numbers) && view.queue.active_numbers.length > 0) {
-          setLiveActiveNumbers(view.queue.active_numbers)
-        }
-        const qt = formatIsoTime(view.queue.queue_time)
-        if (qt) setLiveAsOfText(qt)
-        setFreshnessText(view.queue.stale ? 'Older than 5 min' : 'Updated just now')
-      }
+      if (syncSequence !== queueSyncSequenceRef.current) return
+      if (queueState.called_number != null) setLiveCalledNumber(queueState.called_number)
+      else setLiveCalledNumber((current) => current ?? 1)
+      if (Array.isArray(queueState.active_numbers)) setLiveActiveNumbers(queueState.active_numbers)
+      if (queueState.source?.level != null) setLiveSourceLevel(queueState.source.level)
+      if (queueState.freshness) setLiveFreshnessState(queueState.freshness)
+      const qt = formatIsoTime(queueState.queue_time)
+      if (qt) setLiveAsOfText(qt)
+      setFreshnessText(queueState.stale ? 'Older than 5 min' : 'Updated just now')
       if (view.eta) {
         const low = formatIsoTime(view.eta.low)
         const high = formatIsoTime(view.eta.high)
@@ -194,18 +202,22 @@ export function StudentView({
       }
     } catch {
       // Keep last known UI state if backend is offline or unreachable
+    } finally {
+      if (syncSequence === queueSyncSequenceRef.current) setIsQueueSyncing(false)
     }
   }, [isLiveApi, studentSessionId, studentToken])
 
   useEffect(() => {
     const handleRealtimeUpdate = (payload) => {
-      if (payload?.number != null) {
+      // Staff broadcasts only after the server action succeeds. Never apply an
+      // affected ticket number (skip/completed/etc.) as the current call.
+      if (payload?.action === 'call_next' && payload.number != null) {
         setLiveCalledNumber(Number(payload.number))
         setLiveActiveNumbers([Number(payload.number)])
         setFreshnessText('Updated just now')
       }
       if (isLiveApi) {
-        setTimeout(() => refreshSession(), 400)
+        refreshSession()
       }
     }
 
@@ -232,8 +244,8 @@ export function StudentView({
   }, [isLiveApi, studentToken, refreshSession])
 
   const registeredInt = registeredNumber ? Number.parseInt(registeredNumber, 10) : 0
-  const numbersAhead = Math.max(0, registeredInt - currentCalled)
-  const progressPct = registeredInt > 0 ? Math.min(100, Math.round((currentCalled / registeredInt) * 100)) : 0
+  const numbersAhead = currentCalled > 0 ? Math.max(0, registeredInt - currentCalled) : null
+  const progressPct = registeredInt > 0 && currentCalled > 0 ? Math.min(100, Math.round((currentCalled / registeredInt) * 100)) : 0
 
   const handleAssistantPlanResolved = async (nextPlan, rawMessage) => {
     setParsedPlan(nextPlan)
@@ -504,10 +516,10 @@ export function StudentView({
               {isWithdrawn && <Token label="Withdrawn" color="orange" size="sm" />}
             </HStack>
             <Text type="supporting" color="secondary">
-              {numbersAhead === 0 ? 'Your turn is up' : `${numbersAhead} numbers ahead of you`}
+              {numbersAhead === null ? <SyncSkeleton width={108} height={12} /> : numbersAhead === 0 ? 'Your turn is up' : `${numbersAhead} numbers ahead of you`}
             </Text>
           </HStack>
-          <ProgressBar value={progressPct} max={100} />
+          {currentCalled === 0 ? <SyncSkeleton width="100%" height={8} /> : <ProgressBar value={progressPct} max={100} />}
         </VStack>
       </Section>
 
@@ -529,10 +541,10 @@ export function StudentView({
                     Current called
                   </Text>
                   <Heading level={3} type="display-2">
-                    #{currentCalled}
+                    {currentCalled === 0 ? <SyncSkeleton width={70} height={38} /> : `#${currentCalled}`}
                   </Heading>
                   <Text type="supporting" color="secondary">
-                    Main Counter · Serving #{liveActiveNumbers[0] ?? currentCalled}
+                    {currentCalled === 0 ? <>Main Counter · Serving <SyncSkeleton width={42} height={10} /></> : `Main Counter · Serving #${liveActiveNumbers[0] ?? currentCalled}`}
                   </Text>
                 </VStack>
 
@@ -541,10 +553,10 @@ export function StudentView({
                     Estimated call window
                   </Text>
                   <Heading level={3} type="display-2">
-                    {liveEtaText}
+                    {currentCalled === 0 ? <SyncSkeleton width={220} height={38} /> : liveEtaText}
                   </Heading>
                   <Text type="supporting" color="secondary">
-                    {numbersAhead} numbers ahead · as of {liveAsOfText}
+                    {numbersAhead === null ? <SyncSkeleton width={144} height={10} /> : `${numbersAhead} numbers ahead · as of ${liveAsOfText}`}
                   </Text>
                 </VStack>
               </HStack>
@@ -552,7 +564,10 @@ export function StudentView({
               <Divider />
 
               <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-                <FreshnessLabel text={freshnessText} state={liveFreshnessState} />
+                <HStack gap={2} vAlign="center">
+                  <FreshnessLabel text={freshnessText} state={liveFreshnessState} />
+                  {isQueueSyncing && <SyncSkeleton width={38} height={8} />}
+                </HStack>
                 {isDemo ? (
                   <Button
                     label={showPossibleMissed ? 'Hide missed-turn preview' : 'Preview possible missed turn'}
