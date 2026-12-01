@@ -61,14 +61,17 @@ export function StaffView({
   const [events, setEvents] = useState(INITIAL_EVENTS)
   const [confirmAction, setConfirmAction] = useState(null)
   const eventSeq = useRef(1)
+  const inFlightRef = useRef(0)
+  const actionChainRef = useRef(Promise.resolve())
 
   const syncStaffState = useCallback(async () => {
-    if (!isLiveApi) return
+    if (!isLiveApi || inFlightRef.current > 0) return
     try {
       const [qstate, evRes] = await Promise.all([
         apiRequest('/api/queue/state', { token: staffToken }),
         apiRequest('/api/queue/events?limit=10', { token: staffToken }),
       ])
+      if (inFlightRef.current > 0) return
       if (qstate.called_number != null) {
         setCalledNumber(qstate.called_number)
         setSkipInput(String(qstate.called_number))
@@ -111,26 +114,32 @@ export function StaffView({
     }
   }, [isLiveApi, isDemo, staffToken, syncStaffState])
 
-  const sendStaffAction = async (action, number, { skipSync = false } = {}) => {
-    if (!isLiveApi) return { ok: true, offline: true }
-    try {
-      eventSeq.current += 1
-      const clientActionId = crypto.randomUUID ? crypto.randomUUID() : `act-${eventSeq.current}`
-      const res = await apiRequest('/api/staff/action', {
-        method: 'POST',
-        token: staffToken,
-        body: { action, number: number ?? null, client_action_id: clientActionId },
-      })
-      broadcastQueueSync({ action, number: res?.number ?? number ?? null })
-      if (!skipSync) {
-        syncStaffState()
+  const sendStaffAction = (action, number, { skipSync = false } = {}) => {
+    if (!isLiveApi) return Promise.resolve({ ok: true, offline: true })
+    inFlightRef.current += 1
+    const run = actionChainRef.current.then(async () => {
+      try {
+        eventSeq.current += 1
+        const clientActionId = crypto.randomUUID ? crypto.randomUUID() : `act-${eventSeq.current}`
+        const res = await apiRequest('/api/staff/action', {
+          method: 'POST',
+          token: staffToken,
+          body: { action, number: number ?? null, client_action_id: clientActionId },
+        })
+        broadcastQueueSync({ action, number: res?.number ?? number ?? null })
+        return { ok: true, data: res }
+      } catch (err) {
+        setActionNotice(err?.message || 'Action failed on server.')
+        return { ok: false, error: err?.message }
+      } finally {
+        inFlightRef.current = Math.max(0, inFlightRef.current - 1)
+        if (!skipSync && inFlightRef.current === 0) {
+          syncStaffState()
+        }
       }
-      return { ok: true, data: res }
-    } catch (err) {
-      setActionNotice(err?.message || 'Action failed on server.')
-      await syncStaffState()
-      return { ok: false, error: err?.message }
-    }
+    })
+    actionChainRef.current = run.catch(() => {})
+    return run
   }
 
   const pushEvent = (action, detail) => {
@@ -162,13 +171,15 @@ export function StaffView({
         setActiveServing([prevCalled])
         return
       }
-      if (res.data?.number != null && res.data.number !== optimisticNext) {
+      if (res.data?.number != null && res.data.number !== optimisticNext && inFlightRef.current === 0) {
         setCalledNumber(res.data.number)
         setSkipInput(String(res.data.number))
         setActiveServing([res.data.number])
         setActionNotice(`Called #${res.data.number} at ${counterId}.`)
       }
-      setLastSynced('Synced just now')
+      if (inFlightRef.current === 0) {
+        setLastSynced('Synced just now')
+      }
     }
   }
 

@@ -797,8 +797,8 @@ def staff_action(
         except ConflictActionError as exc:
             raise ApiError(409, exc.code, exc.message) from exc
 
-        # Inline Layer 1 evaluation up to event_eval_cap
-        cap = int(cfg.get("event_eval_cap", 20))
+        # Fast inline Layer 1 evaluation for the nearest active sessions (others evaluate on poll/SSE)
+        cap = min(3, int(cfg.get("event_eval_cap", 20)))
         with conn.cursor() as cur:
             cur.execute(
                 "SELECT id FROM sessions WHERE queue_id = %s AND status = 'active' ORDER BY queue_number ASC LIMIT %s",
