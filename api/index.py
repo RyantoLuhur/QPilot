@@ -313,19 +313,24 @@ async def queue_stream(
                 for tick in range(15):
                     with conn.cursor() as cur:
                         cur.execute(
-                            "SELECT version, called_number FROM queue_state WHERE queue_id = %s",
+                            "SELECT version, called_number, in_service FROM queue_state WHERE queue_id = %s",
                             (queue_id,),
                         )
                         row = cur.fetchone()
                     conn.commit()
                     if row:
                         ver = int(row["version"])
+                        event_data = json.dumps({
+                            "version": ver,
+                            "called_number": row["called_number"],
+                            "active_numbers": list(row["in_service"] or []),
+                        })
                         if last_version is None:
                             last_version = ver
-                            yield f"event: init\ndata: {json.dumps({'version': ver, 'called_number': row['called_number']})}\n\n"
+                            yield f"event: init\ndata: {event_data}\n\n"
                         elif ver != last_version:
                             last_version = ver
-                            yield f"event: queue_update\ndata: {json.dumps({'version': ver, 'called_number': row['called_number']})}\n\n"
+                            yield f"event: queue_update\ndata: {event_data}\n\n"
                     if tick % 5 == 4:
                         yield ": keepalive\n\n"
                     await asyncio.sleep(1.0)

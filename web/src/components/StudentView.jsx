@@ -219,11 +219,13 @@ export function StudentView({
 
   useEffect(() => {
     const handleRealtimeUpdate = (payload) => {
-      // Staff broadcasts only after the server action succeeds. Never apply an
-      // affected ticket number (skip/completed/etc.) as the current call.
-      if (payload?.action === 'call_next' && payload.number != null) {
-        setLiveCalledNumber(Number(payload.number))
-        setLiveActiveNumbers([Number(payload.number)])
+      // SSE sends called_number; same-browser staff updates send number after
+      // the server confirms call_next. Ignore unrelated affected ticket numbers.
+      const calledNumber = payload?.called_number ?? (payload?.action === 'call_next' ? payload.number : null)
+      if (calledNumber != null) {
+        setLiveCalledNumber(Number(calledNumber))
+        if (Array.isArray(payload.active_numbers)) setLiveActiveNumbers(payload.active_numbers)
+        else if (payload.action === 'call_next') setLiveActiveNumbers([Number(calledNumber)])
         setFreshnessText('Updated just now')
       }
       if (isLiveApi) {

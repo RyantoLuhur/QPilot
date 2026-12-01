@@ -84,16 +84,17 @@ export function subscribeQueueRealtime({ token, onUpdate }) {
 
   if (token && typeof EventSource !== 'undefined') {
     const es = new EventSource(`/api/queue/stream?token=${encodeURIComponent(token)}`)
-    es.addEventListener('queue_update', (ev) => {
+    const handleQueueEvent = (ev) => {
       try {
         onUpdate(JSON.parse(ev.data || '{}'))
       } catch {
         onUpdate({})
       }
-    })
-    // EventSource retries failed connections forever by default. Auth failures
-    // cannot recover without a fresh login, so let polling handle recovery.
-    es.onerror = () => es.close()
+    }
+    // The server rotates the SSE connection periodically. Let EventSource
+    // reconnect; the init event carries the latest queue number after reconnect.
+    es.addEventListener('init', handleQueueEvent)
+    es.addEventListener('queue_update', handleQueueEvent)
     cleanups.push(() => es.close())
   }
 
