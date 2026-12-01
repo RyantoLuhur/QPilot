@@ -65,7 +65,10 @@ def resolve_queue_state(
             continue
         if (ev_type == "called" and lvl in (0, 1, 3)) or (ev_type == "student_report" and lvl == 2):
             prev = latest_by_level.get(lvl)
-            if prev is None or ev["occurred_at"] >= prev["occurred_at"]:
+            if prev is None or (ev["occurred_at"], int(ev.get("id") or 0)) > (
+                prev["occurred_at"],
+                int(prev.get("id") or 0),
+            ):
                 latest_by_level[lvl] = ev
             if lvl == 2 and (queue_now - ev["occurred_at"]) <= timedelta(minutes=3):
                 recent_level2.append(ev)

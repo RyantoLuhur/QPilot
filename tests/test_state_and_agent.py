@@ -63,6 +63,15 @@ def test_student_report_validation_and_source_priority():
     assert resolved_c.reports_conflict is True
     assert resolved_c.called_number == 30
 
+    # Same occurred_at (paused demo clock) must pick highest id, not lowest
+    same_ts_desc = [
+        {"id": 12, "type": "called", "source_level": 1, "queue_number": 31, "occurred_at": now, "accepted": True},
+        {"id": 11, "type": "called", "source_level": 1, "queue_number": 30, "occurred_at": now, "accepted": True},
+        {"id": 10, "type": "called", "source_level": 1, "queue_number": 28, "occurred_at": now, "accepted": True},
+    ]
+    resolved_same = resolve_queue_state(same_ts_desc, now)
+    assert resolved_same.called_number == 31
+
 
 def test_sim_demo_flow_and_templates():
     now = datetime(2026, 12, 8, 15, 0, tzinfo=KL)
