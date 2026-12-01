@@ -1,7 +1,8 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { VStack, HStack } from '@astryxdesign/core/Layout'
 import { Grid } from '@astryxdesign/core/Grid'
 import { Card } from '@astryxdesign/core/Card'
+import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog'
 import { Section } from '@astryxdesign/core/Section'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { Button } from '@astryxdesign/core/Button'
@@ -113,6 +114,9 @@ export function StudentView({
   const [isWithdrawOpen, setIsWithdrawOpen] = useState(false)
   const [isWithdrawn, setIsWithdrawn] = useState(false)
   const [showPossibleMissed, setShowPossibleMissed] = useState(false)
+  const [modalNotif, setModalNotif] = useState(null)
+  const seenNotifIdsRef = useRef(new Set(notifications.map((n) => n.id)))
+  const hasLoadedNotifsRef = useRef(false)
 
   const refreshSession = useCallback(async () => {
     if (!isLiveApi) return
@@ -165,18 +169,23 @@ export function StudentView({
         })
       }
       if (Array.isArray(notifRes.notifications) && notifRes.notifications.length > 0) {
-        setNotifications(
-          notifRes.notifications.map((n) => ({
-            id: n.id,
-            type: n.type,
-            mode: n.mode,
-            color: n.type === 'urgent' || n.type === 'called' ? 'orange' : n.type === 'leave_by' ? 'blue' : 'gray',
-            time: formatIsoTime(n.queue_time) || 'Just now',
-            channel: n.push_status === 'sent' ? 'Web Push + In-app' : 'In-app',
-            text: n.text,
-            why: n.reason,
-          })),
-        )
+        const mapped = notifRes.notifications.map((n) => ({
+          id: n.id,
+          type: n.type,
+          mode: n.mode,
+          color: n.type === 'urgent' || n.type === 'called' ? 'orange' : n.type === 'leave_by' ? 'blue' : 'gray',
+          time: formatIsoTime(n.queue_time) || 'Just now',
+          channel: n.push_status === 'sent' ? 'Web Push + In-app' : 'In-app',
+          text: n.text,
+          why: n.reason,
+        }))
+        if (hasLoadedNotifsRef.current) {
+          const newest = mapped.find((m) => !seenNotifIdsRef.current.has(m.id))
+          if (newest) setModalNotif(newest)
+        }
+        mapped.forEach((m) => seenNotifIdsRef.current.add(m.id))
+        hasLoadedNotifsRef.current = true
+        setNotifications(mapped)
       }
     } catch {
       // Keep last known UI state if backend is offline or unreachable
@@ -326,19 +335,19 @@ export function StudentView({
         .then(() => refreshSession())
         .catch(() => {})
     }
-    setNotifications((prev) => [
-      {
-        id: `test-${Date.now()}`,
-        type: 'Test alert',
-        mode: 'Rules',
-        color: 'blue',
-        time: 'Just now',
-        channel: 'Web Push + In-app',
-        text: `Test notification for #${registeredNumber}. Alerts will appear like this even if the tab is in the background.`,
-        why: 'Triggered manually via Send test notification.',
-      },
-      ...prev,
-    ])
+    const testItem = {
+      id: `test-${Date.now()}`,
+      type: 'Test alert',
+      mode: 'Rules',
+      color: 'blue',
+      time: 'Just now',
+      channel: 'In-app Modal',
+      text: `Test notification for #${registeredNumber}. Queue alerts will pop up clearly in this modal.`,
+      why: 'Triggered manually via Send test notification.',
+    }
+    seenNotifIdsRef.current.add(testItem.id)
+    setNotifications((prev) => [testItem, ...prev])
+    setModalNotif(testItem)
   }
 
   const handleReport = async () => {
@@ -795,6 +804,48 @@ export function StudentView({
         actionLabel="Confirm withdraw"
         onAction={handleConfirmWithdraw}
       />
+
+      <Dialog
+        isOpen={Boolean(modalNotif)}
+        onOpenChange={(open) => {
+          if (!open) setModalNotif(null)
+        }}
+        width={440}
+        purpose="info"
+        padding={5}
+      >
+        {modalNotif && (
+          <VStack gap={4} width="100%">
+            <DialogHeader
+              title={modalNotif.type}
+              subtitle={`QueuePilot Alert · ${modalNotif.time}`}
+              onOpenChange={(open) => {
+                if (!open) setModalNotif(null)
+              }}
+            />
+            <HStack gap={2} wrap="wrap">
+              <Token label={modalNotif.mode} color={modalNotif.color || 'blue'} size="sm" />
+              <Token label={modalNotif.channel || 'In-app'} color="gray" size="sm" />
+            </HStack>
+            <Text type="body">{modalNotif.text}</Text>
+            {modalNotif.why && (
+              <Section variant="surface" padding={3}>
+                <VStack gap={1}>
+                  <Text type="label" weight="semibold" color="secondary">
+                    Why?
+                  </Text>
+                  <Text type="supporting" color="secondary">
+                    {modalNotif.why}
+                  </Text>
+                </VStack>
+              </Section>
+            )}
+            <HStack hAlign="end" width="100%">
+              <Button label="Got it" variant="primary" size="sm" onClick={() => setModalNotif(null)} />
+            </HStack>
+          </VStack>
+        )}
+      </Dialog>
     </VStack>
   )
 }
