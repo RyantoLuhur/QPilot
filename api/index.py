@@ -307,29 +307,29 @@ async def queue_stream(
 
     async def event_generator():
         last_version: int | None = None
-        for tick in range(25):
-            try:
-                with get_connection() as conn:
+        try:
+            with get_connection() as conn:
+                for tick in range(15):
                     with conn.cursor() as cur:
                         cur.execute(
                             "SELECT version, called_number FROM queue_state WHERE queue_id = %s",
                             (queue_id,),
                         )
                         row = cur.fetchone()
-                if row:
-                    ver = int(row["version"])
-                    if last_version is None:
-                        last_version = ver
-                        yield f"event: init\ndata: {json.dumps({'version': ver, 'called_number': row['called_number']})}\n\n"
-                    elif ver != last_version:
-                        last_version = ver
-                        yield f"event: queue_update\ndata: {json.dumps({'version': ver, 'called_number': row['called_number']})}\n\n"
-                if tick % 10 == 9:
-                    yield ": keepalive\n\n"
-            except Exception:
-                yield ": retry\n\n"
-                break
-            await asyncio.sleep(0.8)
+                    conn.commit()
+                    if row:
+                        ver = int(row["version"])
+                        if last_version is None:
+                            last_version = ver
+                            yield f"event: init\ndata: {json.dumps({'version': ver, 'called_number': row['called_number']})}\n\n"
+                        elif ver != last_version:
+                            last_version = ver
+                            yield f"event: queue_update\ndata: {json.dumps({'version': ver, 'called_number': row['called_number']})}\n\n"
+                    if tick % 5 == 4:
+                        yield ": keepalive\n\n"
+                    await asyncio.sleep(1.0)
+        except Exception:
+            yield ": retry\n\n"
 
     return StreamingResponse(
         event_generator(),
