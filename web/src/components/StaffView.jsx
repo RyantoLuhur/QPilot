@@ -111,7 +111,7 @@ export function StaffView({
     }
   }, [isLiveApi, isDemo, staffToken, syncStaffState])
 
-  const sendStaffAction = async (action, number) => {
+  const sendStaffAction = async (action, number, { skipSync = false } = {}) => {
     if (!isLiveApi) return { ok: true, offline: true }
     try {
       eventSeq.current += 1
@@ -122,7 +122,9 @@ export function StaffView({
         body: { action, number: number ?? null, client_action_id: clientActionId },
       })
       broadcastQueueSync({ action, number: res?.number ?? number ?? null })
-      await syncStaffState()
+      if (!skipSync) {
+        syncStaffState()
+      }
       return { ok: true, data: res }
     } catch (err) {
       setActionNotice(err?.message || 'Action failed on server.')
@@ -140,22 +142,34 @@ export function StaffView({
   }
 
   const handleCallNext = async () => {
-    if (isLiveApi) {
-      const res = await sendStaffAction('call_next')
-      if (res?.ok && res.data?.number != null) {
-        setActionNotice(`Called #${res.data.number} at ${counterId}.`)
-      }
-      return
-    }
-    const next = calledNumber + 1
-    setCalledNumber(next)
-    setSkipInput(String(next))
+    const prevCalled = calledNumber
+    const optimisticNext = prevCalled + 1
+    setCalledNumber(optimisticNext)
+    setSkipInput(String(optimisticNext))
     setSkipError(null)
     setCanUndoCall(true)
-    setLastSynced('Synced just now')
-    setActiveServing((prev) => [...prev.slice(-2), next])
-    setActionNotice(`Called #${next} at ${counterId}.`)
-    pushEvent(`Called #${next}`, `${counterId} · Called from desk`)
+    setLastSynced('Syncing...')
+    setActiveServing([optimisticNext])
+    setActionNotice(`Called #${optimisticNext} at ${counterId}.`)
+    pushEvent(`Called #${optimisticNext}`, `${counterId} · Called from desk`)
+
+    if (isLiveApi) {
+      broadcastQueueSync({ action: 'call_next', number: optimisticNext })
+      const res = await sendStaffAction('call_next', null, { skipSync: true })
+      if (!res?.ok) {
+        setCalledNumber(prevCalled)
+        setSkipInput(String(prevCalled))
+        setActiveServing([prevCalled])
+        return
+      }
+      if (res.data?.number != null && res.data.number !== optimisticNext) {
+        setCalledNumber(res.data.number)
+        setSkipInput(String(res.data.number))
+        setActiveServing([res.data.number])
+        setActionNotice(`Called #${res.data.number} at ${counterId}.`)
+      }
+      setLastSynced('Synced just now')
+    }
   }
 
   const handleUndoCall = () => {

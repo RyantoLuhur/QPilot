@@ -110,6 +110,13 @@ def advance_demo_queue(conn: Any, queue_id: str, config: dict[str, Any]) -> dict
             return {"clock": None, "applied": 0, "decisions": []}
         d = dict(drow)
 
+    if d["status"] != "playing":
+        return {
+            "clock": {"status": d["status"], "speed": d["speed"], "virtual_now": d["virtual_base"].isoformat()},
+            "applied": 0,
+            "decisions": [],
+        }
+
     vnow = compute_virtual_now(d, datetime.now(timezone.utc))
     start_time = d["created_at"]
     events = Scenario.events_between(d["scenario_id"], int(d["seed"]), start_time, d["applied_through"], vnow)
