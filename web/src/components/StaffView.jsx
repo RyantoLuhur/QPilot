@@ -218,7 +218,11 @@ export function StaffView({
           </HStack>
 
           <HStack gap={2} vAlign="center" wrap="wrap">
-            <Token label={lastSynced} color="green" size="sm" />
+            <Token
+              label={isLiveApi ? lastSynced : 'Offline mock (re-login to sync)'}
+              color={isLiveApi ? 'green' : 'orange'}
+              size="sm"
+            />
             <Button
               label="Sync now"
               variant="ghost"

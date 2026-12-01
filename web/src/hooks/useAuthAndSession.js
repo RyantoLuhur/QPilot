@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import { apiRequest, ApiClientError } from '../api/client.js'
 
 const STUDENT_TOKEN_KEY = 'qp_student_token'
@@ -25,6 +25,27 @@ export function useAuthAndSession() {
     }
     return localStorage.getItem(DEMO_SESSION_KEY)
   })
+
+  // If browser still holds an old offline mock token (stf_ / stu_) while backend is live, clear it
+  useEffect(() => {
+    const hasMockStaff = staffToken?.startsWith('stf_')
+    const hasMockStudent = studentToken?.startsWith('stu_')
+    if (!hasMockStaff && !hasMockStudent) return
+    apiRequest('/api/health')
+      .then(() => {
+        if (hasMockStaff) {
+          localStorage.removeItem(STAFF_TOKEN_KEY)
+          setStaffToken(null)
+        }
+        if (hasMockStudent) {
+          localStorage.removeItem(STUDENT_TOKEN_KEY)
+          localStorage.removeItem(STUDENT_SESSION_KEY)
+          setStudentToken(null)
+          setStudentSessionId(null)
+        }
+      })
+      .catch(() => {})
+  }, [staffToken, studentToken])
 
   const updateDemoSessionId = useCallback((nextId) => {
     if (!nextId) return
