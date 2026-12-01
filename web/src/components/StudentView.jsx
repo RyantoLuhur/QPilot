@@ -260,6 +260,10 @@ export function StudentView({
   const progressPct = registeredInt > 0 && currentCalled > 0 ? Math.min(100, Math.round((currentCalled / registeredInt) * 100)) : 0
 
   const handleAssistantPlanResolved = async (nextPlan, rawMessage) => {
+    if (isLiveApi && !rawMessage) {
+      await refreshSession()
+      return
+    }
     setParsedPlan(nextPlan)
     if (isLiveApi && rawMessage) {
       apiRequest(`/api/sessions/${studentSessionId}/message`, {

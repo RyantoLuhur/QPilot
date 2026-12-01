@@ -15,7 +15,7 @@ class LlmResult:
 
 
 def is_llm_configured() -> bool:
-    return bool(os.getenv("LLM_API_KEY"))
+    return bool(os.getenv("LLM_API_KEY")) and os.getenv("LLM_PROVIDER", "google").lower() in {"google", "gemini"}
 
 
 def generate_text(prompt: str, timeout_seconds: int = 8) -> LlmResult:
@@ -23,10 +23,18 @@ def generate_text(prompt: str, timeout_seconds: int = 8) -> LlmResult:
     if not api_key:
         return LlmResult(ok=False, error="llm_not_configured")
 
+    provider = os.getenv("LLM_PROVIDER", "google").lower()
+    if provider not in {"google", "gemini"}:
+        return LlmResult(ok=False, error="unsupported_llm_provider")
+
     model = os.getenv("LLM_MODEL", "gemini-2.5-flash")
     try:
         from google import genai
-        client = genai.Client(api_key=api_key)
+        from google.genai import types as genai_types
+        client = genai.Client(
+            api_key=api_key,
+            http_options=genai_types.HttpOptions(timeout=max(1, timeout_seconds) * 1000),
+        )
         response = client.models.generate_content(model=model, contents=prompt)
         usage: Any = getattr(response, "usage_metadata", None)
         in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)

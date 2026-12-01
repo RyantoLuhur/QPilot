@@ -25,6 +25,10 @@ class ParsedConstraints:
     buffer_preference: str | None  # minimal | normal | extra
     location_label: str | None = None
     used_llm: bool = False
+    llm_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    assistant_reply: str | None = None
 
 
 def resolve_local_time(local_hhmm: str | None, queue_now: datetime) -> datetime | None:

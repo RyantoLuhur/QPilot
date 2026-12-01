@@ -1,13 +1,46 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+import json
+import re
+from pathlib import Path
 from typing import Any
 
 from agent.gate import Decision, WatchSnapshot
 from agent.llm import generate_text, is_llm_configured
 from agent.number_check import check_numbers
-from agent.parse import ParsedConstraints, parse_constraints
+from agent.parse import CAMPUS_LOCATIONS, ParsedConstraints, parse_constraints
+
+PROMPT_VERSION = "queuepilot-agent-v1"
+def _sanitize_student_text(text: str) -> str:
+    """Remove common identifiers and likely names before sending text to a provider."""
+    safe = re.sub(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", "[redacted]", text)
+    safe = re.sub(r"(?:\+?\d[\d ().-]{7,}\d)", "[redacted]", safe)
+    safe = re.sub(r"\b(?=[A-Z0-9]{6,10}\b)(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*\d)[A-Z0-9]+\b", "[redacted]", safe)
+    safe = re.sub(r"\b\d{8,}\b", "[redacted]", safe)
+    safe = re.sub(
+        r"\b(?:my name is|i am|i'm|this is)\s+(?!(?:free|available|busy|ready|waiting|going|unable)\b)([A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})",
+        lambda match: match.group(0)[:match.start(1) - match.start()] + "[redacted]",
+        safe,
+        flags=re.I,
+    )
+    return re.sub(r"\b[A-Z][a-z]{2,}\s+[A-Z][a-z]{2,}\b", "[redacted]", safe)
+
+
+def _allowed_message_numbers(snapshot: WatchSnapshot, safe_text: str) -> set[str]:
+    allowed = {str(n) for n in re.findall(r"\b\d+\b", safe_text)}
+    allowed.update(re.findall(r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b", safe_text, re.I))
+    allowed.update(re.findall(r"\b\d{1,2}:\d{2}\b", safe_text))
+    for value in (snapshot.m, snapshot.called_number, snapshot.needed_shift_minutes):
+        if value is not None:
+            allowed.add(str(value))
+    for moment in (snapshot.eta_low, snapshot.eta_point, snapshot.eta_high, snapshot.d_safe, snapshot.l_depart):
+        if moment is not None:
+            allowed.add(moment.strftime("%H:%M"))
+            allowed.add(_fmt_time(moment))
+            allowed.add(moment.strftime("%I:%M").lstrip("0"))
+    return allowed
 
 
 @dataclass(frozen=True)
@@ -164,8 +197,92 @@ def handle_message(
     config: dict[str, Any],
 ) -> tuple[ParsedConstraints, str]:
     parsed = parse_constraints(text, ctx.t_now, config)
+    if parsed.intent in {"unclear", "question"} and is_llm_configured() and config.get("allow_llm_message_parse", True):
+        # Student text is untrusted data. The model may classify and phrase only;
+        # Python validates the JSON and all returned numbers before use.
+        try:
+            system_prompt = (Path(__file__).with_name("prompts") / "message_parse_v1.txt").read_text(encoding="utf-8")
+        except OSError:
+            system_prompt = "QueuePilot parser v1. Extract only explicit English time and walk constraints. Return JSON."
+        safe_text = _sanitize_student_text(text[:500])
+        facts = (
+            f"Trusted queue facts: called_number={snapshot.called_number}; numbers_ahead={snapshot.m}; "
+            f"eta_low={_fmt_time(snapshot.eta_low) if snapshot.eta_low else 'unknown'}; "
+            f"eta_high={_fmt_time(snapshot.eta_high) if snapshot.eta_high else 'unknown'}; "
+            f"safe_arrival={_fmt_time(snapshot.d_safe) if snapshot.d_safe else 'unknown'}; "
+            f"leave_by={_fmt_time(snapshot.l_depart) if snapshot.l_depart else 'unknown'}."
+        )
+        prompt = f"{system_prompt}\n{facts}\nStudent text begins: <student_text>{safe_text}</student_text>"
+        result = generate_text(prompt, timeout_seconds=int(config.get("llm_timeout_seconds", 8)))
+        if result.ok and result.text:
+            try:
+                raw = result.text.strip()
+                if raw.startswith("```"):
+                    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I)
+                data = json.loads(raw)
+                intent = data.get("intent")
+                available = data.get("available_from_local")
+                travel = data.get("travel_minutes")
+                buffer = data.get("buffer_preference")
+                location = data.get("location_label")
+                assistant_reply = data.get("reply")
+                valid_time = available is None or (
+                    isinstance(available, str)
+                    and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", available)
+                )
+                valid_travel = travel is None or (type(travel) is int and 0 <= travel <= 120)
+                valid_intent = intent in {"plan_update", "question", "withdraw", "unclear"}
+                valid_buffer = buffer is None or buffer in {"minimal", "normal", "extra"}
+                allowed_input_numbers = {str(n) for n in re.findall(r"\b\d+\b", safe_text)}
+                allowed_input_numbers.update(
+                    str(n) for n in re.findall(
+                        r"\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b",
+                        safe_text,
+                        re.I,
+                    )
+                )
+                allowed_input_numbers.update(re.findall(r"\b\d{1,2}:\d{2}\b", safe_text))
+                time_is_grounded = available is None or check_numbers(available, allowed_input_numbers)
+                travel_is_grounded = travel is None or check_numbers(str(travel), allowed_input_numbers)
+                reply_is_valid = assistant_reply is None or (isinstance(assistant_reply, str) and len(assistant_reply) <= 300)
+                reply_numbers_valid = assistant_reply is None or check_numbers(
+                    assistant_reply,
+                    _allowed_message_numbers(snapshot, safe_text),
+                )
+                has_plan_constraint = any(value is not None for value in (available, travel, buffer))
+                if intent == "plan_update" and not has_plan_constraint:
+                    valid_intent = False
+                if intent == "question" and not assistant_reply:
+                    valid_intent = False
+                safe_numbers = time_is_grounded and travel_is_grounded and reply_numbers_valid
+                if valid_intent and valid_time and valid_travel and valid_buffer and reply_is_valid and safe_numbers:
+                    parsed = ParsedConstraints(
+                        intent="return_plan" if intent == "plan_update" else intent,
+                        available_from_local=available,
+                        travel_minutes=travel,
+                        buffer_preference=buffer,
+                        location_label=(
+                            location
+                            if isinstance(location, str) and location in {row[1] for row in CAMPUS_LOCATIONS}
+                            else None
+                        ),
+                        used_llm=True,
+                        input_tokens=result.input_tokens,
+                        output_tokens=result.output_tokens,
+                        assistant_reply=assistant_reply,
+                    )
+            except (ValueError, TypeError, AttributeError):
+                pass
+        parsed = replace(
+            parsed,
+            llm_calls=1,
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+        )
     if parsed.intent == "withdraw":
         return parsed, "Session can be closed as withdrawn. Remember to return your physical queue slip to Mailing Room 109 staff."
+    if parsed.intent in {"question", "unclear"} and parsed.assistant_reply:
+        return parsed, parsed.assistant_reply
     if parsed.intent == "question":
         eta_str = (
             f"{_fmt_time(snapshot.eta_low)}-{_fmt_time(snapshot.eta_high)}"

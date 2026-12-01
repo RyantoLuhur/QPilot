@@ -14,7 +14,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from agent.escalate import ToolContext, handle_message
-from agent.parse import resolve_local_time
+from agent.llm import is_llm_configured
+from agent.parse import parse_constraints, resolve_local_time
 from api.deps import get_queue_clock, require_auth, require_staff, require_student, verify_tick_token
 from api.errors import ApiError, api_error_handler, error_response
 from api.rate_limit import check_rate_limit, hash_ip
@@ -458,6 +459,7 @@ def get_session_view(
 def post_session_message(
     session_id: str,
     body: MessageBody,
+    request: Request,
     authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> dict[str, Any]:
     cfg = load_config()
@@ -474,9 +476,56 @@ def post_session_message(
             raise ApiError(404, "session_not_found", "Session not found.")
         sdict = dict(srow)
 
-        snap, _, _ = build_snapshot_and_engine(conn, sdict, q_now, cfg, llm_allowed=True)
+        # Reserve the LLM budget atomically only when deterministic parsing cannot
+        # classify the message. Capped/unconfigured sessions continue with Rules.
+        deterministic = parse_constraints(body.text, q_now, cfg)
+        message_cfg = dict(cfg)
+        should_parse_with_llm = deterministic.intent in {"unclear", "question"} and is_llm_configured()
+        llm_allowed = should_parse_with_llm
+        if should_parse_with_llm:
+            ip_h = hash_ip(request.client.host if request.client else None)
+            with conn.cursor() as cur:
+                cur.execute("SELECT llm_calls_used FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
+                budget_row = cur.fetchone()
+                cur.execute("SELECT coalesce(calls, 0) AS calls FROM llm_usage WHERE day = CURRENT_DATE")
+                usage_row = cur.fetchone()
+            session_cap = int(cfg.get("llm_calls_per_session", 5))
+            day_cap = int(cfg.get("llm_calls_per_day", 500))
+            if (int((budget_row or {}).get("llm_calls_used", 0)) >= session_cap
+                    or int((usage_row or {}).get("calls", 0)) >= day_cap):
+                llm_allowed = False
+            else:
+                check_rate_limit(conn, f"llm:{ip_h}", int(cfg.get("llm_calls_per_ip_hour", 20)), 3600)
+                with conn.cursor() as cur:
+                    cur.execute("UPDATE sessions SET llm_calls_used = llm_calls_used + 1 WHERE id = %s", (session_id,))
+                    cur.execute(
+                        """
+                        INSERT INTO llm_usage (day, calls) VALUES (CURRENT_DATE, 1)
+                        ON CONFLICT (day) DO UPDATE SET calls = llm_usage.calls + 1
+                        WHERE llm_usage.calls < %s
+                        RETURNING calls
+                        """
+                        , (day_cap,)
+                    )
+                    if cur.fetchone() is None:
+                        cur.execute("UPDATE sessions SET llm_calls_used = greatest(0, llm_calls_used - 1) WHERE id = %s", (session_id,))
+                        llm_allowed = False
+        message_cfg["allow_llm_message_parse"] = llm_allowed
+        response_mode = "Agent" if llm_allowed else ("Rules fallback" if should_parse_with_llm else "Rules")
+        snap, _, _ = build_snapshot_and_engine(conn, sdict, q_now, cfg, llm_allowed=llm_allowed)
         ctx = ToolContext(session_id=session_id, queue_id=queue_id, t_now=q_now)
-        parsed, reply = handle_message(body.text, snap, ctx, cfg)
+        parsed, reply = handle_message(body.text, snap, ctx, message_cfg)
+
+        if parsed.llm_calls:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE llm_usage
+                    SET input_tokens = input_tokens + %s, output_tokens = output_tokens + %s
+                    WHERE day = CURRENT_DATE
+                    """,
+                    (parsed.input_tokens, parsed.output_tokens),
+                )
 
         if parsed.intent == "return_plan":
             old_plan = dict(sdict.get("plan") or {})
@@ -500,9 +549,50 @@ def post_session_message(
                     (json.dumps(new_plan), session_id),
                 )
             eval_res = evaluate_session(conn, session_id, q_now, "message", allow_llm=True, config=cfg)
-            return {"intent": parsed.intent, "reply": reply, "plan": new_plan, "evaluation": eval_res}
+            return {
+                "intent": "plan_update",
+                "reply": reply,
+                "parsed": {
+                    "available_from": new_plan["available_from"],
+                    "travel_minutes": new_plan["travel_minutes"],
+                    "buffer_minutes": new_plan["buffer_minutes"],
+                    "location_label": new_plan["location_label"],
+                },
+                "plan": new_plan,
+                "evaluation": eval_res,
+                "mode": "Agent" if parsed.used_llm else ("Rules fallback" if parsed.llm_calls or response_mode == "Rules fallback" else "Rules"),
+            }
 
-        return {"intent": parsed.intent, "reply": reply}
+        if parsed.intent == "withdraw" and sdict.get("status") == "active":
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE sessions SET status = 'withdrawn', closed_at = %s WHERE id = %s RETURNING queue_number",
+                    (q_now, session_id),
+                )
+                withdrawn_row = cur.fetchone()
+                cur.execute("DELETE FROM push_subscriptions WHERE session_id = %s", (session_id,))
+            qnum = int(withdrawn_row["queue_number"]) if withdrawn_row else 0
+            record_event(conn, queue_id, "withdraw_request", qnum, 2, q_now, session_id=session_id)
+            reply = render_template("withdraw_reminder", queue_number=qnum)
+            dispatch_notification(
+                conn,
+                session_id=session_id,
+                notif_type="withdraw_reminder",
+                text=reply,
+                reason="Student withdrew session (QR-09).",
+                mode="Rules",
+                dedupe_key="withdraw_reminder",
+                queue_time=q_now,
+            )
+            sdict["status"] = "withdrawn"
+
+        return {
+            "intent": parsed.intent,
+            "reply": reply,
+            "plan": sdict.get("plan"),
+            "session_status": sdict.get("status"),
+            "mode": "Agent" if parsed.used_llm else ("Rules fallback" if parsed.llm_calls or response_mode == "Rules fallback" else "Rules"),
+        }
 
 
 @app.post("/api/sessions/{session_id}/plan/negotiation")
