@@ -17,15 +17,21 @@ export function formatClockMinutes(totalMins) {
   return `${hour12}:${min} ${period}`
 }
 
+export function getNowTotalMins() {
+  const now = new Date()
+  return now.getHours() * 60 + now.getMinutes()
+}
+
 export function extractTimeMinutes(text) {
+  const nowMins = getNowTotalMins()
   if (/\b(?:now|right now|already free|free now)\b/i.test(text)) {
-    return { mins: 15 * 60 + 15, label: 'Now (3:15 PM)' }
+    return { mins: nowMins, label: `Now (${formatClockMinutes(nowMins)})` }
   }
 
   const relativeMatch = text.match(/\bin\s+(\d{1,3})\s*(?:min|mins|minute|minutes)\b/i)
   if (relativeMatch) {
     const offset = Number.parseInt(relativeMatch[1], 10)
-    const target = 15 * 60 + 15 + offset
+    const target = nowMins + offset
     return { mins: target, label: formatClockMinutes(target) }
   }
 
@@ -38,7 +44,7 @@ export function extractTimeMinutes(text) {
 
     if (explicitPeriod === 'pm' && hour < 12) hour += 12
     else if (explicitPeriod === 'am' && hour === 12) hour = 0
-    else if (!explicitPeriod && hour >= 1 && hour <= 6) hour += 12
+    else if (!explicitPeriod && hour >= 1 && hour <= 11 && nowMins >= 12 * 60) hour += 12
 
     const total = hour * 60 + min
     return { mins: total, label: formatClockMinutes(total) }
@@ -73,7 +79,7 @@ export function extractWalkContext(text) {
 
 export function buildReturnPlanFromParts({ availableTotalMins, availableText, walkMinutes, locationLabel }) {
   const bufferMinutes = 5
-  const safeTotalMins = 15 * 60 + 32
+  const safeTotalMins = getNowTotalMins() + 25
   const departTotalMins = safeTotalMins - (walkMinutes + bufferMinutes)
   const leaveByText = formatClockMinutes(departTotalMins)
   const safeArrivalText = formatClockMinutes(safeTotalMins)

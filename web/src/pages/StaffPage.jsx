@@ -7,7 +7,7 @@ import { RoleHeader, PageContainer } from '../components/SharedChrome.jsx'
 import { StaffView } from '../components/StaffView.jsx'
 
 export function StaffPage({ staffToken, demoSessionId, onSignOut, onHome }) {
-  const [calledNumber, setCalledNumber] = useState(27)
+  const [calledNumber, setCalledNumber] = useState(1)
   const [copied, setCopied] = useState(false)
 
   const studentJoinUrl = demoSessionId

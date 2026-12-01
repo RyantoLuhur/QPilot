@@ -18,6 +18,7 @@ import {
   extractTimeMinutes,
   extractWalkContext,
   formatClockMinutes,
+  getNowTotalMins,
 } from './returnPlanUtils.js'
 
 const QUICK_PROMPTS = [
@@ -167,9 +168,10 @@ export function ReturnPlanChat({
       const detourMatch = text.match(/(\d{1,2})\s*(?:min|mins|minute|minutes)/i)
       const extraMins = detourMatch ? Number.parseInt(detourMatch[1], 10) : 10
       const baseWalk = parsedPlan?.walkMinutes ?? 10
+      const nowMins = getNowTotalMins()
       const whatIfPlan = buildReturnPlanFromParts({
-        availableTotalMins: 15 * 60 + 15 + extraMins,
-        availableText: formatClockMinutes(15 * 60 + 15 + extraMins),
+        availableTotalMins: nowMins + extraMins,
+        availableText: formatClockMinutes(nowMins + extraMins),
         walkMinutes: baseWalk,
         locationLabel: parsedPlan?.locationLabel,
       })

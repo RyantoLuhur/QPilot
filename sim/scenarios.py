@@ -64,8 +64,8 @@ class Scenario:
             "scenario_id": scenario_id,
             "last_issued": 60,
             "student_slip": {"queue_number": 42, "ticket_code": "K7P2QX"},
-            "params": {"A": 3, "T": 3.0},
-            "initial_called": 27,
+            "params": {"A": 1, "T": 3.0},
+            "initial_called": 1,
             "start_time": start_time,
         }
 
@@ -88,33 +88,31 @@ def _build_timeline(scenario_id: str, start_time: datetime) -> list[SimEvent]:
     events: list[SimEvent] = []
 
     if scenario_id == "stale_data":
-        for i, num in enumerate([28, 29], start=1):
+        for i, num in enumerate([2, 3], start=1):
             events.append(SimEvent(at=start_time + timedelta(minutes=i), type="called", number=num, source_level=3))
         return events
 
     if scenario_id == "conflicting_reports":
-        events.append(SimEvent(at=start_time + timedelta(minutes=1), type="called", number=28, source_level=3))
-        events.append(SimEvent(at=start_time + timedelta(minutes=2), type="student_report", number=30, source_level=2))
-        events.append(SimEvent(at=start_time + timedelta(minutes=3), type="student_report", number=34, source_level=2))
+        events.append(SimEvent(at=start_time + timedelta(minutes=1), type="called", number=2, source_level=3))
+        events.append(SimEvent(at=start_time + timedelta(minutes=2), type="student_report", number=4, source_level=2))
+        events.append(SimEvent(at=start_time + timedelta(minutes=3), type="student_report", number=8, source_level=2))
         return events
 
     if scenario_id == "accelerates":
         offsets = [2, 4, 5, 6, 6.6, 7.2, 7.8, 8.4, 9.0, 9.6, 10.2, 10.8, 11.4, 12.0, 12.6]
-        for idx, mins in enumerate(offsets, start=28):
+        for idx, mins in enumerate(offsets, start=2):
             events.append(SimEvent(at=start_time + timedelta(minutes=mins), type="called", number=idx, source_level=3))
         return events
 
     if scenario_id == "demo_flow":
-        # Progress 28..35 steadily, pause for student report at 36, then accelerate 37..42
-        for idx, num in enumerate(range(28, 36), start=1):
-            events.append(SimEvent(at=start_time + timedelta(minutes=idx), type="called", number=num, source_level=3))
-        # Planned freshness gap then student-reported #36
-        events.append(SimEvent(at=start_time + timedelta(minutes=14), type="student_report", number=36, source_level=2))
-        for idx, num in enumerate(range(37, 43), start=1):
-            events.append(SimEvent(at=start_time + timedelta(minutes=14 + idx * 0.6), type="called", number=num, source_level=3))
+        for idx, num in enumerate(range(2, 20), start=1):
+            events.append(SimEvent(at=start_time + timedelta(minutes=idx * 0.5), type="called", number=num, source_level=3))
+        events.append(SimEvent(at=start_time + timedelta(minutes=14), type="student_report", number=20, source_level=2))
+        for idx, num in enumerate(range(21, 43), start=1):
+            events.append(SimEvent(at=start_time + timedelta(minutes=14 + idx * 0.5), type="called", number=num, source_level=3))
         return events
 
     # Default: normal / class_conflict / withdraw (1 call/min)
-    for idx, num in enumerate(range(28, 45), start=1):
+    for idx, num in enumerate(range(2, 45), start=1):
         events.append(SimEvent(at=start_time + timedelta(minutes=idx), type="called", number=num, source_level=3))
     return events

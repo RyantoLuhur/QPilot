@@ -24,7 +24,7 @@ def create_demo_queue(
     ttl_hours: int = 24,
 ) -> dict[str, Any]:
     kl_now = datetime.now(get_timezone())
-    start_time = kl_now.replace(hour=15, minute=0, second=0, microsecond=0)
+    start_time = kl_now
     init = Scenario.init(scenario_id, seed, start_time)
     expires_at = datetime.now(timezone.utc) + timedelta(hours=ttl_hours)
 
@@ -111,7 +111,7 @@ def advance_demo_queue(conn: Any, queue_id: str, config: dict[str, Any]) -> dict
         d = dict(drow)
 
     vnow = compute_virtual_now(d, datetime.now(timezone.utc))
-    start_time = d["virtual_base"].replace(hour=15, minute=0, second=0, microsecond=0)
+    start_time = d["created_at"]
     events = Scenario.events_between(d["scenario_id"], int(d["seed"]), start_time, d["applied_through"], vnow)
 
     for ev in events:
@@ -174,7 +174,7 @@ def control_demo_queue(
             )
     elif action in {"reset", "set_scenario"}:
         next_scenario = scenario_id or d["scenario_id"]
-        start_time = datetime.now(get_timezone()).replace(hour=15, minute=0, second=0, microsecond=0)
+        start_time = datetime.now(get_timezone())
         init = Scenario.init(next_scenario, int(d["seed"]), start_time)
         with conn.cursor() as cur:
             cur.execute("DELETE FROM sessions WHERE queue_id = %s", (queue_id,))

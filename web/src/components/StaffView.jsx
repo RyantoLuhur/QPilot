@@ -9,7 +9,6 @@ import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
 import { Divider } from '@astryxdesign/core/Divider'
 import { List, ListItem } from '@astryxdesign/core/List'
-import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { SourceBadge, ConfirmDialog } from './SharedChrome.jsx'
 import { apiRequest, broadcastQueueSync, subscribeQueueRealtime } from '../api/client.js'
 
@@ -36,16 +35,16 @@ export function StaffView({
   onCalledNumberChange,
 }) {
   const isLiveApi = Boolean(staffToken && !staffToken.startsWith('stf_'))
-  const [internalCalled, setInternalCalled] = useState(27)
+  const [internalCalled, setInternalCalled] = useState(1)
   const calledNumber = controlledCalled ?? internalCalled
   const setCalledNumber = onCalledNumberChange ?? setInternalCalled
 
-  const [counterId, setCounterId] = useState('Counter 1')
-  const [lastSynced, setLastSynced] = useState('Synced · 5s poll')
+  const counterId = 'Main Counter'
+  const [lastSynced, setLastSynced] = useState('Synced · live')
   const [canUndoCall, setCanUndoCall] = useState(false)
   const [actionNotice, setActionNotice] = useState(null)
   const [activeServing, setActiveServing] = useState(() =>
-    [calledNumber - 2, calledNumber - 1, calledNumber].filter((n) => n > 0),
+    [calledNumber].filter((n) => n > 0),
   )
 
   const [skipInput, setSkipInput] = useState(String(calledNumber))
@@ -214,15 +213,10 @@ export function StaffView({
     <VStack gap={4} width="100%">
       <Section variant="surface" padding={3}>
         <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
-          <HStack gap={3} vAlign="center" wrap="wrap">
+          <HStack gap={2} vAlign="center" wrap="wrap">
             <Text type="label" weight="semibold">
-              This desk
+              Mailing Room 109 · Main Counter
             </Text>
-            <SegmentedControl label="Select counter" value={counterId} onChange={setCounterId} size="sm">
-              <SegmentedControlItem value="Counter 1" label="Counter 1" />
-              <SegmentedControlItem value="Counter 2" label="Counter 2" />
-              <SegmentedControlItem value="Counter 3" label="Counter 3" />
-            </SegmentedControl>
           </HStack>
 
           <HStack gap={2} vAlign="center" wrap="wrap">
@@ -242,16 +236,16 @@ export function StaffView({
             />
             {!isDemo && (
               <Button
-                label="Reset (#27)"
+                label="Reset (#1)"
                 variant="ghost"
                 size="sm"
                 onClick={async () => {
-                  const res = await sendStaffAction('reset', 27)
+                  const res = await sendStaffAction('reset', 1)
                   if (!isLiveApi || res?.ok) {
-                    setCalledNumber(27)
-                    setSkipInput('27')
-                    setActiveServing([25, 26, 27])
-                    setActionNotice('Queue reset to #27.')
+                    setCalledNumber(1)
+                    setSkipInput('1')
+                    setActiveServing([1])
+                    setActionNotice('Queue reset to #1.')
                   }
                 }}
               />

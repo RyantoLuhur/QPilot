@@ -259,7 +259,7 @@ def apply_staff_action(
                 (queue_id, target_num),
             )
     elif action == "reset":
-        target_num = number if number is not None else 27
+        target_num = number if number is not None else 1
         record_event(conn, queue_id, "reset", target_num, 1, queue_now, client_action_id=client_action_id)
         with conn.cursor() as cur:
             cur.execute(

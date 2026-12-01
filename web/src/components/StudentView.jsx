@@ -65,10 +65,13 @@ export function StudentView({
   const [liveSourceLevel, setLiveSourceLevel] = useState(isDemo ? 3 : 1)
   const [liveConfidence, setLiveConfidence] = useState('Medium')
   const [liveFreshnessState, setLiveFreshnessState] = useState('fresh')
-  const [liveEtaText, setLiveEtaText] = useState('3:35–3:50 PM')
-  const [liveActiveNumbers, setLiveActiveNumbers] = useState([25, 26, 27])
+  const [liveEtaText, setLiveEtaText] = useState('Calculating...')
+  const [liveAsOfText, setLiveAsOfText] = useState(() =>
+    new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }),
+  )
+  const [liveActiveNumbers, setLiveActiveNumbers] = useState([1])
 
-  const currentCalled = demoCalledNumber ?? liveCalledNumber ?? 27
+  const currentCalled = demoCalledNumber ?? liveCalledNumber ?? 1
   const claimedNum = queueNumber ? String(queueNumber) : null
   const registeredNumber = isDemo ? (demoRegisteredNumber ? String(demoRegisteredNumber) : '42') : claimedNum
 
@@ -132,6 +135,8 @@ export function StudentView({
         if (Array.isArray(view.queue.active_numbers) && view.queue.active_numbers.length > 0) {
           setLiveActiveNumbers(view.queue.active_numbers)
         }
+        const qt = formatIsoTime(view.queue.queue_time)
+        if (qt) setLiveAsOfText(qt)
         setFreshnessText(view.queue.stale ? 'Older than 5 min' : 'Updated just now')
       }
       if (view.eta) {
@@ -512,7 +517,7 @@ export function StudentView({
                     #{currentCalled}
                   </Heading>
                   <Text type="supporting" color="secondary">
-                    Counters: {liveActiveNumbers.map((n) => `#${n}`).join(', ')}
+                    Main Counter · Serving #{liveActiveNumbers[0] ?? currentCalled}
                   </Text>
                 </VStack>
 
@@ -524,7 +529,7 @@ export function StudentView({
                     {liveEtaText}
                   </Heading>
                   <Text type="supporting" color="secondary">
-                    {numbersAhead} numbers ahead · as of 3:15 PM
+                    {numbersAhead} numbers ahead · as of {liveAsOfText}
                   </Text>
                 </VStack>
               </HStack>

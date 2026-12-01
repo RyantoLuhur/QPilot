@@ -12,7 +12,7 @@ class EngineInput:
     skipped_or_withdrawn_between: list[int]
     t_now: datetime
     call_times: list[datetime]
-    A: int = 3
+    A: int = 1
     T: float = 3.0
     W: int = 10
     k0: int = 5
