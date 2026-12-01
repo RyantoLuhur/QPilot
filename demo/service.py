@@ -3,11 +3,16 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from db.config import get_timezone
+from db.config import get_timezone, is_shared_demo_queue
 from sessions.service import claim_ticket, mint_token, resume_ticket
 from sim.scenarios import Scenario
 from state.service import record_event
 from watch.pipeline import evaluate_session
+
+
+# Reserved seed marks the single public demo queue without requiring a schema change.
+SHARED_DEMO_SEED = -2026
+SHARED_DEMO_LOCK_ID = 5150494
 
 
 def compute_virtual_now(demo_run: dict[str, Any], real_now: datetime) -> datetime:
@@ -77,6 +82,74 @@ def create_demo_queue(
 
 
 def get_or_create_demo_queue(conn: Any, demo_session_id: str | None, config: dict[str, Any]) -> dict[str, Any]:
+    if is_shared_demo_queue():
+        # Serialize first-time creation so concurrent devices all receive one ID.
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(%s)", (SHARED_DEMO_LOCK_ID,))
+            cur.execute(
+                """
+                SELECT q.id, d.scenario_id, d.status, d.speed, d.virtual_base, d.real_base
+                FROM queues q
+                JOIN demo_runs d ON d.queue_id = q.id
+                WHERE q.kind = 'demo' AND q.status = 'open' AND d.seed = %s
+                  AND (q.expires_at IS NULL OR q.expires_at > now())
+                ORDER BY q.created_at DESC
+                LIMIT 1
+                """,
+                (SHARED_DEMO_SEED,),
+            )
+            row = cur.fetchone()
+            if row is None:
+                # Adopt the most recently staff-updated demo queue so enabling
+                # shared mode preserves the queue staff is already using.
+                cur.execute(
+                    """
+                    SELECT q.id, d.scenario_id, d.status, d.speed, d.virtual_base, d.real_base
+                    FROM queues q
+                    JOIN demo_runs d ON d.queue_id = q.id
+                    WHERE q.kind = 'demo' AND q.status = 'open'
+                      AND (q.expires_at IS NULL OR q.expires_at > now())
+                      AND EXISTS (
+                        SELECT 1 FROM queue_events e
+                        WHERE e.queue_id = q.id AND e.source_level = 1
+                      )
+                    ORDER BY (
+                      SELECT max(e.occurred_at) FROM queue_events e
+                      WHERE e.queue_id = q.id AND e.source_level = 1
+                    ) DESC, q.created_at DESC
+                    LIMIT 1
+                    FOR UPDATE OF q
+                    """
+                )
+                row = cur.fetchone()
+                if row:
+                    cur.execute(
+                        "UPDATE demo_runs SET seed = %s WHERE queue_id = %s",
+                        (SHARED_DEMO_SEED, row["id"]),
+                    )
+                    cur.execute(
+                        "UPDATE queues SET expires_at = now() + interval '10 years' WHERE id = %s",
+                        (row["id"],),
+                    )
+        if row:
+            vnow = compute_virtual_now(dict(row), datetime.now(timezone.utc))
+            return {
+                "demo_session_id": str(row["id"]),
+                "scenario_id": row["scenario_id"],
+                "ticket_code": "K7P2QX",
+                "queue_number": 42,
+                "clock": {
+                    "status": row["status"],
+                    "speed": row["speed"],
+                    "virtual_now": vnow.isoformat(),
+                },
+            }
+        return create_demo_queue(
+            conn,
+            seed=SHARED_DEMO_SEED,
+            ttl_hours=int(config.get("demo_shared_queue_ttl_hours", 87600)),
+        )
+
     if demo_session_id:
         with conn.cursor() as cur:
             cur.execute(

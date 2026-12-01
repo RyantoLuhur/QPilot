@@ -29,6 +29,10 @@ def is_demo_mode() -> bool:
     return os.getenv("DEMO_MODE", "true").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def is_shared_demo_queue() -> bool:
+    return os.getenv("DEMO_SHARED_QUEUE", "true").strip().lower() not in {"0", "false", "no", "off"}
+
+
 def get_database_url() -> str | None:
     return os.getenv("DATABASE_URL") or None
 

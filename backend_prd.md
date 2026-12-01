@@ -72,14 +72,14 @@ Browser (React)                         Optional Tick / Admin Caller
 
 | Item | Demo queue | Live queue (pilot, roadmap) |
 | --- | --- | --- |
-| `queues.kind` | `demo`, one per visitor, expires after 24 hours | `live`, one per service day |
+| `queues.kind` | `demo`, one shared queue across visitors by default | `live`, one per service day |
 | Queue clock | Virtual clock from `demo_runs` | Real time |
 | Event sources | Simulator (level 3), the visitor's own staff taps (level 1), simulated and typed student reports (level 2) | Official feed (0), staff panel (1), students (2) |
 | Identity of the queue | `demo_session_id` equals `queues.id` | Single open live queue |
 
 The competition deployment runs with `DEMO_MODE=true` and creates no live queue. All code paths still take a `queue_id` so a pilot needs no redesign.
 
-**Isolation rule.** `queue_id` comes only from the token (or from the demo session header for demo endpoints). Two visitors never share a queue. A test must prove that a token of queue A cannot read or change queue B (Section 17).
+**Isolation rule.** `queue_id` comes only from the token (or from the demo session header for demo endpoints). Demo visitors share the configured demo queue so staff and students see one counter; live queues remain isolated by queue-scoped tokens. Set `DEMO_SHARED_QUEUE=false` to restore private demo queues.
 
 ## 5. Authentication, Roles and Tokens
 
@@ -467,9 +467,9 @@ Both are pure and deterministic: the same seed gives the same events. The defaul
 
 ### 12.4 Isolation and cleanup
 
-- Each visitor gets a private demo queue (`GET /api/demo/session`). Staff actions, student reports and notifications touch only that queue.
+- Demo visitors use one shared queue (`GET /api/demo/session`) by default. Staff actions and student views from every device use the same queue. The first shared queue adopts the most recently staff-updated demo queue when one exists.
 - `POST /api/demo/view-as` with `{ "role": "student" or "staff" }` mints a normal role token for the demo page's embedded views, so the role rules of Section 5.2 stay identical. The student view auto-claims the slip's ticket if unclaimed, otherwise resumes it.
-- A demo queue expires after 24 hours. The housekeeping step deletes it and everything under it (`ON DELETE CASCADE`). Demo session creation is limited to 20 per IP per hour.
+- The shared demo queue expires after 10 years unless configured otherwise. Private demo queues (when `DEMO_SHARED_QUEUE=false`) expire after 24 hours. Housekeeping deletes expired queues and their data (`ON DELETE CASCADE`). Demo session creation is limited to 20 per IP per hour.
 - Simulated data is never mixed with live data. `is_synthetic` is `true` for every demo queue and the UI banner depends on it.
 
 ### 12.5 Background tab and the push demo (resolved with Appendix C v1.4, see Section 21)
@@ -761,7 +761,7 @@ Tests run against a local Postgres (not SQLite), with `db/schema.sql` applied to
 | Test | Pass condition |
 | --- | --- |
 | Role matrix | Every cell of Section 5.2: student token on staff endpoints gives 403, staff token on session endpoints gives 403, no token gives 401 |
-| Session isolation | Student A reads session of student B: 403. Token of queue A on queue B data: no access. Two browsers, two demo queues, no interference |
+| Session isolation | Student A reads session of student B: 403. Token of queue A on queue B data: no access. In shared demo mode, browsers intentionally resolve to the same demo queue |
 | Claim | Valid code claims and returns `#42`. Second claim: `ticket_not_found`. Resume with the same code works. Two simultaneous claims: exactly one wins |
 | Code brute force | 11th failed claim from one IP in 10 minutes: 429 |
 | Staff login | Wrong code: generic error, lockout after 5, constant-time compare. The code is absent from the repository and from `web/dist` (search the bundle) |
@@ -836,8 +836,8 @@ Suggested build order inside Member 2's work: schema, tokens and claim, state an
 | LLM cost or latency | No LLM on GET, per-session and per-IP and daily caps, 8 s timeout, provider cap |
 | LLM invents numbers or over-alerts | Number check, action preconditions, scenario tests |
 | Student already in the room gets “may have been missed” | `started` action (P1) or wording “please check with staff”, listed in Section 21 |
-| Judges share state | Private demo queue per visitor, token and header scoping |
-| Staff code in demo build is public | Demo staff actions only affect the visitor's own queue (Section 12.4) |
+| Judges share state | One shared demo queue with queue-scoped tokens |
+| Staff code in demo build is public | Demo staff actions affect the shared demo queue (Section 12.4) |
 | Time zone shifts by 8 hours | Queue clock and `zoneinfo`, test with `TZ=UTC` |
 | Free-tier terms or limits differ | Re-check on each account (Appendix B.11), `DATABASE_URL` is portable Postgres |
 | Member 2 overloaded (infrastructure, auth, Watch, demo) | Member 1 is backup and owns `gate.py`, the mock server and contract fixtures are done first, P1 items cut first |

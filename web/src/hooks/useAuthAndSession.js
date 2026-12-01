@@ -73,8 +73,56 @@ export function useAuthAndSession() {
 
   const updateDemoSessionId = useCallback((nextId) => {
     if (!nextId) return
+    const tokenDemoId = localStorage.getItem(AUTH_DEMO_SESSION_KEY)
+    const hasSavedAuth = localStorage.getItem(STAFF_TOKEN_KEY) || localStorage.getItem(STUDENT_TOKEN_KEY)
+    if (hasSavedAuth && tokenDemoId !== nextId) {
+      // The server switched this browser to the shared queue. Old credentials
+      // remain bound to its previous private queue, so require a fresh login.
+      localStorage.removeItem(STAFF_TOKEN_KEY)
+      localStorage.removeItem(STUDENT_TOKEN_KEY)
+      localStorage.removeItem(STUDENT_SESSION_KEY)
+      localStorage.removeItem('qp_queue_number')
+      localStorage.removeItem(AUTH_DEMO_SESSION_KEY)
+      setStaffToken(null)
+      setStudentToken(null)
+      setStudentSessionId(null)
+    }
     localStorage.setItem(DEMO_SESSION_KEY, nextId)
     setDemoSessionId(nextId)
+
+    const oldTokenDemoId = localStorage.getItem(AUTH_DEMO_SESSION_KEY)
+    const storedStudentCode = localStorage.getItem('qp_claimed_code')
+    if (window.location.pathname === '/student' && storedStudentCode && oldTokenDemoId !== nextId) {
+      const rebindStudent = async () => {
+        let res
+        try {
+          res = await apiRequest('/api/auth/student/resume', {
+            method: 'POST',
+            body: { ticket_code: storedStudentCode },
+            demoSessionId: nextId,
+          })
+        } catch (err) {
+          if (!(err instanceof ApiClientError) || err.status !== 404) return
+          try {
+            res = await apiRequest('/api/auth/student/claim', {
+              method: 'POST',
+              body: { ticket_code: storedStudentCode },
+              demoSessionId: nextId,
+            })
+          } catch {
+            return
+          }
+        }
+        if (!res?.token) return
+        localStorage.setItem(STUDENT_TOKEN_KEY, res.token)
+        localStorage.setItem(STUDENT_SESSION_KEY, res.session_id)
+        localStorage.setItem('qp_queue_number', String(res.queue_number))
+        localStorage.setItem(AUTH_DEMO_SESSION_KEY, res.demo_session_id ?? nextId)
+        setStudentToken(res.token)
+        setStudentSessionId(res.session_id)
+      }
+      rebindStudent()
+    }
   }, [])
 
   // Verify a stored demo session before the app uses it. A stale id (expired queue,

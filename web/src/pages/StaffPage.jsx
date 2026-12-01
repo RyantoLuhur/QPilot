@@ -1,17 +1,11 @@
 import { useState } from 'react'
-import { VStack, HStack } from '@astryxdesign/core/Layout'
+import { VStack } from '@astryxdesign/core/Layout'
 import { Center } from '@astryxdesign/core/Center'
-import { Button } from '@astryxdesign/core/Button'
-import { Text } from '@astryxdesign/core/Text'
 import { RoleHeader, PageContainer } from '../components/SharedChrome.jsx'
 import { StaffView } from '../components/StaffView.jsx'
-import { buildStudentJoinUrl } from '../lib/shareUrl.js'
 
-export function StaffPage({ staffToken, demoSessionId, onSignOut, onHome }) {
+export function StaffPage({ staffToken, onSignOut, onHome }) {
   const [calledNumber, setCalledNumber] = useState(1)
-  const [copied, setCopied] = useState(false)
-
-  const studentJoinUrl = buildStudentJoinUrl(demoSessionId)
 
   return (
     <VStack gap={0} width="100%">
@@ -23,23 +17,6 @@ export function StaffPage({ staffToken, demoSessionId, onSignOut, onHome }) {
       />
       <Center axis="horizontal" width="100%">
         <PageContainer>
-          {demoSessionId && (
-            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-              <Text type="supporting" color="secondary">
-                Share this link to join the same queue on another device: {studentJoinUrl}
-              </Text>
-              <Button
-                label={copied ? 'Copied!' : 'Copy student link'}
-                variant="secondary"
-                size="sm"
-                onClick={() => {
-                  navigator.clipboard?.writeText(studentJoinUrl).catch(() => {})
-                  setCopied(true)
-                  setTimeout(() => setCopied(false), 2000)
-                }}
-              />
-            </HStack>
-          )}
           <StaffView
             isDemo={false}
             staffToken={staffToken}

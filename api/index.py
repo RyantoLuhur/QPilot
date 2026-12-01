@@ -167,7 +167,15 @@ def auth_student_claim(
         try:
             srow, token, exp = claim_ticket(conn, queue_id, body.ticket_code, cfg)
         except AuthError as exc:
-            raise ApiError(exc.status_code, exc.code, exc.message) from exc
+            # The shared demo ticket is one queue-wide view. Let each device
+            # resume its existing demo session and mint its own auth token.
+            if is_demo_mode() and body.ticket_code.strip().upper() == "K7P2QX":
+                try:
+                    srow, token, exp = resume_ticket(conn, queue_id, body.ticket_code, cfg)
+                except AuthError:
+                    raise ApiError(exc.status_code, exc.code, exc.message) from exc
+            else:
+                raise ApiError(exc.status_code, exc.code, exc.message) from exc
     return {
         "token": token,
         "expires_at": _iso(exp),
