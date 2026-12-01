@@ -71,7 +71,7 @@ export function subscribeQueueRealtime({ token, onUpdate }) {
     try {
       const ch = new BroadcastChannel(SYNC_CHANNEL)
       ch.onmessage = (ev) => {
-        if (ev?.data?.type === 'queue_update') onUpdate()
+        if (ev?.data?.type === 'queue_update') onUpdate(ev.data)
       }
       cleanups.push(() => ch.close())
     } catch {
@@ -81,7 +81,13 @@ export function subscribeQueueRealtime({ token, onUpdate }) {
 
   if (token && typeof EventSource !== 'undefined') {
     const es = new EventSource(`/api/queue/stream?token=${encodeURIComponent(token)}`)
-    es.addEventListener('queue_update', () => onUpdate())
+    es.addEventListener('queue_update', (ev) => {
+      try {
+        onUpdate(JSON.parse(ev.data || '{}'))
+      } catch {
+        onUpdate({})
+      }
+    })
     cleanups.push(() => es.close())
   }
 

@@ -198,14 +198,29 @@ export function StudentView({
   }, [isLiveApi, studentSessionId, studentToken])
 
   useEffect(() => {
-    if (!isLiveApi) return undefined
+    const handleRealtimeUpdate = (payload) => {
+      if (payload?.number != null) {
+        setLiveCalledNumber(Number(payload.number))
+        setLiveActiveNumbers([Number(payload.number)])
+        setFreshnessText('Updated just now')
+      }
+      if (isLiveApi) {
+        setTimeout(() => refreshSession(), 400)
+      }
+    }
+
+    const unsubscribeRealtime = subscribeQueueRealtime({
+      token: isLiveApi ? studentToken : null,
+      onUpdate: handleRealtimeUpdate,
+    })
+
+    if (!isLiveApi) {
+      return () => unsubscribeRealtime()
+    }
+
     const initTimer = setTimeout(() => {
       refreshSession()
     }, 0)
-    const unsubscribeRealtime = subscribeQueueRealtime({
-      token: studentToken,
-      onUpdate: refreshSession,
-    })
     const timer = setInterval(() => {
       if (!document.hidden) refreshSession()
     }, 10000)

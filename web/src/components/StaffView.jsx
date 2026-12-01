@@ -256,6 +256,7 @@ export function StaffView({
                 onClick={async () => {
                   const res = await sendStaffAction('reset', 1)
                   if (!isLiveApi || res?.ok) {
+                    broadcastQueueSync({ action: 'reset', number: 1 })
                     setCalledNumber(1)
                     setSkipInput('1')
                     setActiveServing([1])
