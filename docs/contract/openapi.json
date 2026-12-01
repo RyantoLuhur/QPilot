@@ -1,0 +1,104 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "QueuePilot API",
+    "version": "1.1.0",
+    "description": "Interface contract for QueuePilot (Appendix D v1.1)."
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "Liveness and optional DB/LLM health check",
+        "parameters": [
+          { "name": "deep", "in": "query", "schema": { "type": "integer", "default": 0 } }
+        ],
+        "responses": { "200": { "description": "OK" }, "503": { "description": "Database unreachable" } }
+      }
+    },
+    "/api/config/public": {
+      "get": { "summary": "Public configuration", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/auth/student/claim": {
+      "post": { "summary": "Claim physical ticket code", "responses": { "200": { "description": "Claimed" }, "404": { "description": "ticket_not_found" } } }
+    },
+    "/api/auth/student/resume": {
+      "post": { "summary": "Resume claimed student session", "responses": { "200": { "description": "Resumed" }, "404": { "description": "session_not_found" } } }
+    },
+    "/api/auth/staff/login": {
+      "post": { "summary": "Staff login with access code", "responses": { "200": { "description": "Authenticated" }, "401": { "description": "invalid_code" } } }
+    },
+    "/api/auth/me": {
+      "get": { "summary": "Current token claims", "responses": { "200": { "description": "OK" }, "401": { "description": "unauthorized" } } }
+    },
+    "/api/auth/logout": {
+      "post": { "summary": "Revoke current Bearer token", "responses": { "200": { "description": "Logged out" } } }
+    },
+    "/api/queue/state": {
+      "get": { "summary": "Resolved queue state with source and freshness", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/queue/events": {
+      "get": { "summary": "Recent queue events (staff only)", "responses": { "200": { "description": "OK" }, "403": { "description": "forbidden" } } }
+    },
+    "/api/sessions/{session_id}": {
+      "get": { "summary": "Student session view (Layer 1 only)", "responses": { "200": { "description": "OK" }, "403": { "description": "forbidden" } } }
+    },
+    "/api/sessions/{session_id}/message": {
+      "post": { "summary": "Send Return Plan or question to agent", "responses": { "200": { "description": "OK" }, "422": { "description": "validation_error" } } }
+    },
+    "/api/sessions/{session_id}/plan/negotiation": {
+      "post": { "summary": "Accept or decline earlier departure proposal", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/sessions/{session_id}/report": {
+      "post": { "summary": "Student-reported current display number", "responses": { "200": { "description": "Accepted" }, "422": { "description": "number_rejected" } } }
+    },
+    "/api/sessions/{session_id}/withdraw": {
+      "post": { "summary": "Withdraw student monitoring session", "responses": { "200": { "description": "Withdrawn" } } }
+    },
+    "/api/sessions/{session_id}/end": {
+      "post": { "summary": "End monitoring session", "responses": { "200": { "description": "Ended" } } }
+    },
+    "/api/sessions/{session_id}/notifications": {
+      "get": { "summary": "In-app notification list", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/sessions/{session_id}/trace": {
+      "get": { "summary": "Agent decision trace", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/push/public-key": {
+      "get": { "summary": "VAPID public key", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/push/subscribe": {
+      "post": { "summary": "Register Web Push subscription", "responses": { "200": { "description": "Subscribed" } } },
+      "delete": { "summary": "Delete Web Push subscription", "responses": { "200": { "description": "Unsubscribed" } } }
+    },
+    "/api/push/test": {
+      "post": { "summary": "Send test notification", "responses": { "200": { "description": "OK" }, "429": { "description": "rate_limited" } } }
+    },
+    "/api/staff/action": {
+      "post": { "summary": "Staff queue action (call_next, skip, withdrawn, completed, started)", "responses": { "200": { "description": "OK" }, "403": { "description": "forbidden" }, "409": { "description": "no_next_number" } } }
+    },
+    "/api/staff/summary": {
+      "get": { "summary": "Staff queue summary (P1)", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/demo/scenarios": {
+      "get": { "summary": "List available simulation scenarios", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/demo/session": {
+      "get": { "summary": "Create or restore private demo queue", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/demo/view-as": {
+      "post": { "summary": "Mint student or staff token for demo embedded views", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/demo/control": {
+      "post": { "summary": "Control demo simulation (play, pause, set_speed, set_scenario, reset)", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/demo/advance": {
+      "post": { "summary": "Advance demo virtual clock and evaluate active sessions", "responses": { "200": { "description": "OK" } } }
+    },
+    "/api/watch/tick": {
+      "post": { "summary": "Optional protected Watch tick endpoint", "responses": { "200": { "description": "OK" }, "401": { "description": "unauthorized" } } }
+    },
+    "/api/watch/keepalive": {
+      "post": { "summary": "Optional protected heartbeat and housekeeping endpoint", "responses": { "200": { "description": "OK" }, "401": { "description": "unauthorized" } } }
+    }
+  }
+}
