@@ -109,6 +109,7 @@ function App() {
       return (
         <StaffPage
           staffToken={staffToken}
+          demoSessionId={demoSessionId}
           onSignOut={() => {
             signOutStaff()
             navigate('/staff/login')

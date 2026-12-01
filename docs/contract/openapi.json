@@ -39,6 +39,9 @@
     "/api/queue/events": {
       "get": { "summary": "Recent queue events (staff only)", "responses": { "200": { "description": "OK" }, "403": { "description": "forbidden" } } }
     },
+    "/api/queue/stream": {
+      "get": { "summary": "Real-time SSE stream for queue_state version changes", "responses": { "200": { "description": "text/event-stream" }, "401": { "description": "unauthorized" } } }
+    },
     "/api/sessions/{session_id}": {
       "get": { "summary": "Student session view (Layer 1 only)", "responses": { "200": { "description": "OK" }, "403": { "description": "forbidden" } } }
     },

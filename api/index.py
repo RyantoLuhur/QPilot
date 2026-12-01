@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -9,7 +10,7 @@ from typing import Any
 
 from fastapi import FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from agent.escalate import ToolContext, handle_message
@@ -292,6 +293,53 @@ def queue_events(
             for ev in events
         ]
     }
+
+
+@app.get("/api/queue/stream")
+async def queue_stream(
+    token: str | None = Query(default=None),
+    authorization: str | None = Header(default=None, alias="Authorization"),
+) -> StreamingResponse:
+    auth_header = authorization or (f"Bearer {token}" if token else None)
+    with get_connection() as conn:
+        claims = require_auth(conn, auth_header)
+        queue_id = str(claims["queue_id"])
+
+    async def event_generator():
+        last_version: int | None = None
+        for tick in range(25):
+            try:
+                with get_connection() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT version, called_number FROM queue_state WHERE queue_id = %s",
+                            (queue_id,),
+                        )
+                        row = cur.fetchone()
+                if row:
+                    ver = int(row["version"])
+                    if last_version is None:
+                        last_version = ver
+                        yield f"event: init\ndata: {json.dumps({'version': ver, 'called_number': row['called_number']})}\n\n"
+                    elif ver != last_version:
+                        last_version = ver
+                        yield f"event: queue_update\ndata: {json.dumps({'version': ver, 'called_number': row['called_number']})}\n\n"
+                if tick % 10 == 9:
+                    yield ": keepalive\n\n"
+            except Exception:
+                yield ": retry\n\n"
+                break
+            await asyncio.sleep(0.8)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @app.get("/api/sessions/{session_id}")

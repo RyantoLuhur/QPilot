@@ -20,7 +20,7 @@ import {
 } from './SharedChrome.jsx'
 import { ReturnPlanAssistantModal } from './ReturnPlanAssistantModal.jsx'
 import { buildReturnPlanFromParts } from './returnPlanUtils.js'
-import { apiRequest, ApiClientError, urlBase64ToUint8Array } from '../api/client.js'
+import { apiRequest, ApiClientError, subscribeQueueRealtime, urlBase64ToUint8Array } from '../api/client.js'
 
 const SAMPLE_NOTIFICATIONS = [
   {
@@ -197,14 +197,19 @@ export function StudentView({
     const initTimer = setTimeout(() => {
       refreshSession()
     }, 0)
+    const unsubscribeRealtime = subscribeQueueRealtime({
+      token: studentToken,
+      onUpdate: refreshSession,
+    })
     const timer = setInterval(() => {
       if (!document.hidden) refreshSession()
-    }, 30000)
+    }, 10000)
     return () => {
       clearTimeout(initTimer)
+      unsubscribeRealtime()
       clearInterval(timer)
     }
-  }, [isLiveApi, refreshSession])
+  }, [isLiveApi, studentToken, refreshSession])
 
   const registeredInt = registeredNumber ? Number.parseInt(registeredNumber, 10) : 0
   const numbersAhead = Math.max(0, registeredInt - currentCalled)

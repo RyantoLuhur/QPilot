@@ -50,3 +50,53 @@ export function urlBase64ToUint8Array(base64String) {
   }
   return outputArray
 }
+
+const SYNC_CHANNEL = 'queuepilot_sync'
+
+export function broadcastQueueSync(payload = {}) {
+  if (typeof BroadcastChannel === 'undefined') return
+  try {
+    const ch = new BroadcastChannel(SYNC_CHANNEL)
+    ch.postMessage({ type: 'queue_update', ...payload })
+    ch.close()
+  } catch {
+    // Ignore unsupported environments
+  }
+}
+
+export function subscribeQueueRealtime({ token, onUpdate }) {
+  const cleanups = []
+
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const ch = new BroadcastChannel(SYNC_CHANNEL)
+      ch.onmessage = (ev) => {
+        if (ev?.data?.type === 'queue_update') onUpdate()
+      }
+      cleanups.push(() => ch.close())
+    } catch {
+      // Ignore
+    }
+  }
+
+  if (token && typeof EventSource !== 'undefined') {
+    const es = new EventSource(`/api/queue/stream?token=${encodeURIComponent(token)}`)
+    es.addEventListener('queue_update', () => onUpdate())
+    cleanups.push(() => es.close())
+  }
+
+  const onFocus = () => onUpdate()
+  const onVisible = () => {
+    if (!document.hidden) onUpdate()
+  }
+  window.addEventListener('focus', onFocus)
+  document.addEventListener('visibilitychange', onVisible)
+  cleanups.push(() => {
+    window.removeEventListener('focus', onFocus)
+    document.removeEventListener('visibilitychange', onVisible)
+  })
+
+  return () => {
+    cleanups.forEach((fn) => fn())
+  }
+}

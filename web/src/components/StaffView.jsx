@@ -11,7 +11,7 @@ import { Divider } from '@astryxdesign/core/Divider'
 import { List, ListItem } from '@astryxdesign/core/List'
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl'
 import { SourceBadge, ConfirmDialog } from './SharedChrome.jsx'
-import { apiRequest } from '../api/client.js'
+import { apiRequest, broadcastQueueSync, subscribeQueueRealtime } from '../api/client.js'
 
 const INITIAL_EVENTS = [
   { id: 'e1', time: '3:14 PM', action: 'Called #27', detail: 'Counter 1 · Called from desk' },
@@ -98,14 +98,19 @@ export function StaffView({
     const initTimer = setTimeout(() => {
       syncStaffState()
     }, 0)
+    const unsubscribeRealtime = subscribeQueueRealtime({
+      token: staffToken,
+      onUpdate: syncStaffState,
+    })
     const timer = setInterval(() => {
       if (!document.hidden) syncStaffState()
-    }, 5000)
+    }, 10000)
     return () => {
       clearTimeout(initTimer)
+      unsubscribeRealtime()
       clearInterval(timer)
     }
-  }, [isLiveApi, isDemo, syncStaffState])
+  }, [isLiveApi, isDemo, staffToken, syncStaffState])
 
   const sendStaffAction = async (action, number) => {
     if (!isLiveApi) return null
@@ -117,6 +122,7 @@ export function StaffView({
         token: staffToken,
         body: { action, number: number ?? null, client_action_id: clientActionId },
       })
+      broadcastQueueSync({ action, number: res?.number ?? number ?? null })
       await syncStaffState()
       return res
     } catch {

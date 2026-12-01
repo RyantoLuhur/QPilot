@@ -17,7 +17,14 @@ export function useAuthAndSession() {
   const [studentToken, setStudentToken] = useState(() => localStorage.getItem(STUDENT_TOKEN_KEY))
   const [studentSessionId, setStudentSessionId] = useState(() => localStorage.getItem(STUDENT_SESSION_KEY))
   const [staffToken, setStaffToken] = useState(() => localStorage.getItem(STAFF_TOKEN_KEY))
-  const [demoSessionId, setDemoSessionId] = useState(() => localStorage.getItem(DEMO_SESSION_KEY))
+  const [demoSessionId, setDemoSessionId] = useState(() => {
+    const fromUrl = new URLSearchParams(window.location.search).get('demo')
+    if (fromUrl) {
+      localStorage.setItem(DEMO_SESSION_KEY, fromUrl)
+      return fromUrl
+    }
+    return localStorage.getItem(DEMO_SESSION_KEY)
+  })
 
   const updateDemoSessionId = useCallback((nextId) => {
     if (!nextId) return
