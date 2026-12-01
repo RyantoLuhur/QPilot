@@ -72,6 +72,14 @@ def test_student_report_validation_and_source_priority():
     resolved_same = resolve_queue_state(same_ts_desc, now)
     assert resolved_same.called_number == 31
 
+    # Reset event must clear prior called numbers
+    with_reset = [
+        {"id": 10, "type": "called", "source_level": 1, "queue_number": 60, "occurred_at": now - timedelta(minutes=2), "accepted": True},
+        {"id": 11, "type": "reset", "source_level": 1, "queue_number": 27, "occurred_at": now - timedelta(minutes=1), "accepted": True},
+    ]
+    resolved_reset = resolve_queue_state(with_reset, now)
+    assert resolved_reset.called_number == 27
+
 
 def test_sim_demo_flow_and_templates():
     now = datetime(2026, 12, 8, 15, 0, tzinfo=KL)

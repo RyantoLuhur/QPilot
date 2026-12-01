@@ -258,6 +258,19 @@ def apply_staff_action(
                 """,
                 (queue_id, target_num),
             )
+    elif action == "reset":
+        target_num = number if number is not None else 27
+        record_event(conn, queue_id, "reset", target_num, 1, queue_now, client_action_id=client_action_id)
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE sessions
+                SET next_eval_at = %s
+                WHERE queue_id = %s AND status = 'active'
+                """,
+                (queue_now, queue_id),
+            )
+        return {"action": "reset", "number": target_num}
     else:
         raise ConflictActionError("invalid_transition", f"Unknown staff action: {action}")
 

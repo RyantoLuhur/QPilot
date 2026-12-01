@@ -217,8 +217,25 @@ export function StaffView({
               label="Sync now"
               variant="ghost"
               size="sm"
-              onClick={() => setLastSynced('Synced just now')}
+              onClick={() => {
+                setLastSynced('Synced just now')
+                syncStaffState()
+              }}
             />
+            {!isDemo && (
+              <Button
+                label="Reset (#27)"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  sendStaffAction('reset', 27)
+                  setCalledNumber(27)
+                  setSkipInput('27')
+                  setActiveServing([25, 26, 27])
+                  setActionNotice('Queue reset to #27.')
+                }}
+              />
+            )}
           </HStack>
         </HStack>
       </Section>

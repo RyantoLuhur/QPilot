@@ -108,7 +108,7 @@ class PushDeleteBody(BaseModel):
 
 
 class StaffActionBody(BaseModel):
-    action: str = Field(..., pattern="^(call_next|skip|withdrawn|completed|started)$")
+    action: str = Field(..., pattern="^(call_next|skip|withdrawn|completed|started|reset)$")
     number: int | None = None
     client_action_id: str | None = None
 

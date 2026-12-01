@@ -52,24 +52,28 @@ def resolve_queue_state(
     staleness_limit_minutes: int = 5,
 ) -> ResolvedState:
     """Resolve current called number by trust priority (0, 1, 3, 2) and freshness."""
+    ordered = sorted(events, key=lambda e: (e["occurred_at"], int(e.get("id") or 0)))
     latest_by_level: dict[int, dict[str, Any]] = {}
     recent_level2: list[dict[str, Any]] = []
 
-    for ev in events:
+    for ev in ordered:
         if not ev.get("accepted", True):
             continue
         ev_type = ev["type"]
         lvl = int(ev["source_level"])
         num = ev.get("queue_number")
+
+        if ev_type == "reset":
+            latest_by_level.clear()
+            recent_level2.clear()
+            if num is not None:
+                latest_by_level[lvl] = ev
+            continue
+
         if num is None:
             continue
         if (ev_type == "called" and lvl in (0, 1, 3)) or (ev_type == "student_report" and lvl == 2):
-            prev = latest_by_level.get(lvl)
-            if prev is None or (ev["occurred_at"], int(ev.get("id") or 0)) > (
-                prev["occurred_at"],
-                int(prev.get("id") or 0),
-            ):
-                latest_by_level[lvl] = ev
+            latest_by_level[lvl] = ev
             if lvl == 2 and (queue_now - ev["occurred_at"]) <= timedelta(minutes=3):
                 recent_level2.append(ev)
 
