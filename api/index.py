@@ -498,9 +498,16 @@ def post_session_message(
         # Reserve the LLM budget atomically only when deterministic parsing cannot
         # classify the message. Capped/unconfigured sessions continue with Rules.
         deterministic = parse_constraints(body.text, q_now, cfg)
+        is_conversational = (
+            "?" in body.text
+            or len(body.text.split()) > 6
+            or bool(re.search(r"\b(?:what if|can i|could i|would i|should i|apakah|sempat|bisa|gimana|bagaimana)\b", body.text, re.I))
+        )
         message_cfg = dict(cfg)
         llm_config_status = llm_configuration_status()
-        needs_message_llm = deterministic.intent in {"unclear", "question"}
+        needs_message_llm = deterministic.intent in {"unclear", "question"} or (
+            deterministic.intent == "return_plan" and is_conversational
+        )
         should_parse_with_llm = needs_message_llm and llm_config_status == "ready"
         logger.info(
             "stage=message_classified request_id=%s session_ref=%s intent=%s llm_configuration=%s",

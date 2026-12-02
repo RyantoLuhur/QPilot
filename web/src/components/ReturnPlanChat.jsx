@@ -140,7 +140,10 @@ export function ReturnPlanChat({
           toolCalls: [
             { name: 'compute_return_plan', status: 'complete', target: `adjusted ${parsedPlan.leaveByText}` },
           ],
-          text: `Saved. Your departure is adjusted ${parsedPlan.earlyMinutes} min earlier to ${parsedPlan.leaveByText} so you arrive before ${parsedPlan.safeArrivalText}.`,
+          text:
+            parsedPlan.earlyMinutes > 0 && parsedPlan.earlyMinutes <= 180
+              ? `Saved. Your departure is adjusted ${parsedPlan.earlyMinutes} min earlier to ${parsedPlan.leaveByText} so you arrive before ${parsedPlan.safeArrivalText}.`
+              : `Saved. Your departure is adjusted to ${parsedPlan.leaveByText} so you arrive before ${parsedPlan.safeArrivalText}.`,
         })
         return
       }
