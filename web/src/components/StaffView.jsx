@@ -112,6 +112,8 @@ export function StaffView({
   const eventSeq = useRef(1)
   const inFlightRef = useRef(0)
   const actionChainRef = useRef(Promise.resolve())
+  const pendingCallTargetRef = useRef(null)
+  const callFlushTimerRef = useRef(null)
 
   const syncStaffState = useCallback(async () => {
     if (!isLiveApi || inFlightRef.current > 0) return
@@ -165,6 +167,9 @@ export function StaffView({
       clearTimeout(initTimer)
       unsubscribeRealtime()
       clearInterval(timer)
+      if (callFlushTimerRef.current) {
+        clearTimeout(callFlushTimerRef.current)
+      }
     }
   }, [isLiveApi, isDemo, staffToken, syncStaffState])
 
@@ -248,24 +253,26 @@ export function StaffView({
     }
 
     if (isLiveApi) {
-      if (shouldCompleteCurrent) {
-        await sendStaffAction('completed', prevCalled, { skipSync: true })
+      broadcastQueueSync({ action: 'call_next', number: optimisticNext })
+      pendingCallTargetRef.current = optimisticNext
+      if (callFlushTimerRef.current) {
+        clearTimeout(callFlushTimerRef.current)
       }
-      const res = await sendStaffAction('call_next', null, { skipSync: true })
-      if (!res?.ok) {
-        setCalledNumber(prevCalled)
-        setActiveServing(prevActive)
-        setUndoSnapshot(null)
-        return
-      }
-      if (res.data?.number != null && res.data.number !== optimisticNext && inFlightRef.current === 0) {
-        setCalledNumber(res.data.number)
-        setActiveServing((curr) => [...curr.filter((n) => n !== optimisticNext), res.data.number])
-        setActionNotice(`Called #${res.data.number} at ${counterId}.`)
-      }
-      if (inFlightRef.current === 0) {
-        setLastSynced('Synced just now')
-      }
+      setLastSynced('Syncing latest...')
+      callFlushTimerRef.current = setTimeout(async () => {
+        const targetToSync = pendingCallTargetRef.current
+        pendingCallTargetRef.current = null
+        callFlushTimerRef.current = null
+        if (targetToSync == null) return
+        const res = await sendStaffAction('call_next', targetToSync, { skipSync: true })
+        if (!res?.ok) {
+          setActionNotice(res?.error || `Failed to sync #${targetToSync} to server.`)
+          return
+        }
+        if (inFlightRef.current === 0 && pendingCallTargetRef.current == null) {
+          setLastSynced('Synced just now')
+        }
+      }, 250)
     }
   }, [calledNumber, activeServing, isLiveApi, setCalledNumber, pushEvent, sendStaffAction, getNextCallableNumber])
 
@@ -293,6 +300,11 @@ export function StaffView({
 
   const handleUndoCall = async () => {
     if (!undoSnapshot) return
+    if (callFlushTimerRef.current) {
+      clearTimeout(callFlushTimerRef.current)
+      callFlushTimerRef.current = null
+    }
+    pendingCallTargetRef.current = null
     const { prevCalled, prevActive, newNumber, wasCompleted } = undoSnapshot
     setCalledNumber(prevCalled)
     setActiveServing(prevActive)
@@ -786,6 +798,11 @@ export function StaffView({
         onAction={async () => {
           setLastSynced(isLiveApi ? 'Synced just now' : 'Saved locally')
           if (confirmAction?.type === 'reset') {
+            if (callFlushTimerRef.current) {
+              clearTimeout(callFlushTimerRef.current)
+              callFlushTimerRef.current = null
+            }
+            pendingCallTargetRef.current = null
             const res = await sendStaffAction('reset', 1)
             if (!isLiveApi || res?.ok) {
               broadcastQueueSync({ action: 'reset', number: 1 })

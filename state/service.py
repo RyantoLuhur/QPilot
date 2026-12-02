@@ -189,7 +189,10 @@ def apply_staff_action(
         excluded = set(qstate["skipped"] or []) | set(qstate["withdrawn"] or []) | set(qstate["completed"] or []) if qstate else set()
 
     if action == "call_next":
-        nxt = current + 1
+        if number is not None and number > current:
+            nxt = int(number)
+        else:
+            nxt = current + 1
         while nxt in excluded:
             nxt += 1
         if last_issued > 0 and nxt > last_issued:
