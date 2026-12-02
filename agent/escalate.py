@@ -201,7 +201,12 @@ def handle_message(
     config: dict[str, Any],
 ) -> tuple[ParsedConstraints, str]:
     parsed = parse_constraints(text, ctx.t_now, config)
-    needs_llm = parsed.intent in {"unclear", "question"}
+    is_conversational = (
+        "?" in text
+        or len(text.split()) > 6
+        or bool(re.search(r"\b(?:what if|can i|could i|would i|should i|apakah|sempat|bisa|gimana|bagaimana)\b", text, re.I))
+    )
+    needs_llm = parsed.intent in {"unclear", "question"} or (parsed.intent == "return_plan" and is_conversational)
     configured = is_llm_configured()
     llm_allowed = config.get("allow_llm_message_parse", True)
     if needs_llm and not configured:
@@ -308,7 +313,7 @@ def handle_message(
         )
     if parsed.intent == "withdraw":
         return parsed, "Session can be closed as withdrawn. Remember to return your physical queue slip to Mailing Room 109 staff."
-    if parsed.intent in {"question", "unclear"} and parsed.assistant_reply:
+    if parsed.assistant_reply:
         return parsed, parsed.assistant_reply
     if parsed.intent == "question":
         eta_str = (

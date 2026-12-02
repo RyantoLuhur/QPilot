@@ -157,6 +157,83 @@ export function ReturnPlanChat({
       }
     }
 
+    const isLiveSession = Boolean(studentToken && studentSessionId && !studentToken.startsWith('stu_'))
+    if (isLiveSession) {
+      msgSeqRef.current += 1
+      const pendingId = `a-${msgSeqRef.current}`
+      setMessages((prev) => [
+        ...prev,
+        { id: pendingId, sender: 'assistant', time: nowLabel, text: 'Thinking...' },
+      ])
+      import('../api/client.js').then(({ apiRequest }) => {
+        apiRequest(`/api/sessions/${studentSessionId}/message`, {
+          method: 'POST',
+          token: studentToken,
+          body: { text },
+        })
+          .then((res) => {
+            const replyText = res?.reply || 'Got it.'
+            let nextPlanObj = null
+            if (res?.intent === 'plan_update' && res?.plan) {
+              const ev = res.evaluation || {}
+              const availIso = res.plan.available_from
+              const availDate = availIso ? new Date(availIso) : null
+              const availMins = availDate && !Number.isNaN(availDate.getTime())
+                ? availDate.getHours() * 60 + availDate.getMinutes()
+                : getNowTotalMins()
+              const walkMins = Number.isFinite(res.plan.travel_minutes) ? res.plan.travel_minutes : 10
+              nextPlanObj = buildReturnPlanFromParts({
+                availableTotalMins: availMins,
+                availableText: availDate && !Number.isNaN(availDate.getTime())
+                  ? formatClockMinutes(availMins)
+                  : 'Now',
+                walkMinutes: walkMins,
+                locationLabel: res.plan.location_label || null,
+              })
+              if (ev.conflict_state === 'negotiating') {
+                nextPlanObj.hasConflict = true
+                nextPlanObj.conflictState = 'negotiating'
+              }
+              onPlanResolved(nextPlanObj, text)
+            }
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === pendingId
+                  ? {
+                      ...m,
+                      time: 'Just now',
+                      text: replyText,
+                      toolCalls: nextPlanObj
+                        ? [
+                            { name: 'ai_agent', status: 'complete', target: res?.mode || 'Agent' },
+                            { name: 'compute_return_plan', status: 'complete', target: `leave ${nextPlanObj.leaveByText}` },
+                          ]
+                        : [{ name: 'ai_agent', status: 'complete', target: res?.mode || 'Agent' }],
+                      actionType: nextPlanObj?.hasConflict ? 'negotiate' : res?.intent === 'withdraw' ? 'withdraw' : undefined,
+                      conflictSnapshot: nextPlanObj?.hasConflict ? nextPlanObj : undefined,
+                      planSaved: Boolean(nextPlanObj && !nextPlanObj.hasConflict),
+                    }
+                  : m,
+              ),
+            )
+          })
+          .catch(() => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === pendingId
+                  ? {
+                      ...m,
+                      text: 'Could not reach the AI assistant right now. Try again or enter a quick time like "Free at 3:20, 10 min walk".',
+                    }
+                  : m,
+              ),
+            )
+          })
+      })
+      return
+    }
+
+    // Offline / Demo local rules fallback below
     // 2. Withdraw intent
     if (/\b(?:withdraw|cancel|can't make it|cannot collect|give up|return number)\b/i.test(text)) {
       appendMessage('a', {
@@ -169,27 +246,40 @@ export function ReturnPlanChat({
       return
     }
 
-    // 3. What-if question
-    if (/\b(?:what if|if i|can i|would i make it|grab|stop by|detour|extra)\b/i.test(text)) {
-      const detourMatch = text.match(/(\d{1,2})\s*(?:min|mins|minute|minutes)/i)
+    // 3. What-if / conversational question (including messages that mention a return time)
+    if (/\b(?:what if|if i|can i|could i|would i|would i make it|grab|stop by|detour|extra|apakah|sempat|sempet|bisa|gimana)\b|\?/i.test(text)) {
+      const timeMatches = [...text.matchAll(/\b(\d{1,2})[:.](\d{2})(?:\s*(am|pm))?\b/gi)]
+      const lastTimeMatch = timeMatches.length > 0 ? timeMatches[timeMatches.length - 1] : null
+      let targetMins = null
+      if (lastTimeMatch) {
+        let h = Number.parseInt(lastTimeMatch[1], 10)
+        const m = Number.parseInt(lastTimeMatch[2], 10)
+        const per = lastTimeMatch[3]?.toLowerCase()
+        if (per === 'pm' && h < 12) h += 12
+        else if (per === 'am' && h === 12) h = 0
+        else if (!per && h >= 1 && h <= 6) h += 12
+        targetMins = h * 60 + m
+      }
+      const detourMatch = text.match(/(\d{1,2})\s*(?:min|mins|minute|minutes|menit)/i)
       const extraMins = detourMatch ? Number.parseInt(detourMatch[1], 10) : 10
-      const baseWalk = parsedPlan?.walkMinutes ?? 10
+      const baseWalk = extractWalkContext(text)?.walkMinutes ?? parsedPlan?.walkMinutes ?? 10
       const nowMins = getNowTotalMins()
+      const availMins = targetMins ?? (nowMins + extraMins)
       const whatIfPlan = buildReturnPlanFromParts({
-        availableTotalMins: nowMins + extraMins,
-        availableText: formatClockMinutes(nowMins + extraMins),
+        availableTotalMins: availMins,
+        availableText: formatClockMinutes(availMins),
         walkMinutes: baseWalk,
-        locationLabel: parsedPlan?.locationLabel,
+        locationLabel: extractWalkContext(text)?.locationLabel ?? parsedPlan?.locationLabel,
       })
 
       const verdict = whatIfPlan.hasConflict
-        ? `Adding ${extraMins} min pushes your arrival to ${whatIfPlan.estimatedArrivalText}, past your safe deadline (${whatIfPlan.safeArrivalText}). Head back by ${whatIfPlan.leaveByText} instead.`
-        : `You can take ${extraMins} min and still make it if you leave for Mailing Room 109 by ${whatIfPlan.leaveByText} (safe arrival ${whatIfPlan.safeArrivalText}).`
+        ? `Returning at ${whatIfPlan.availableText} puts your arrival around ${whatIfPlan.estimatedArrivalText}, past your safe deadline (${whatIfPlan.safeArrivalText}). Head back by ${whatIfPlan.leaveByText} instead.`
+        : `Yes, returning by ${whatIfPlan.availableText} works. Leave for Mailing Room 109 by ${whatIfPlan.leaveByText} to arrive safely before ${whatIfPlan.safeArrivalText}.`
 
       appendMessage('a', {
         sender: 'assistant',
         time: nowLabel,
-        toolCalls: [{ name: 'compute_return_plan', status: 'complete', target: `what-if +${extraMins}m` }],
+        toolCalls: [{ name: 'compute_return_plan', status: 'complete', target: targetMins ? `return ${whatIfPlan.availableText}` : `what-if +${extraMins}m` }],
         text: verdict,
         candidatePlan: whatIfPlan,
         candidateRawText: text,
@@ -291,29 +381,6 @@ export function ReturnPlanChat({
         actionType: nextPlan.hasConflict ? 'negotiate' : undefined,
         conflictSnapshot: nextPlan.hasConflict ? nextPlan : undefined,
         planSaved: !nextPlan.hasConflict,
-      })
-      return
-    }
-
-    if (studentToken && studentSessionId && !studentToken.startsWith('stu_')) {
-      import('../api/client.js').then(({ apiRequest }) => {
-        apiRequest(`/api/sessions/${studentSessionId}/message`, {
-          method: 'POST',
-          token: studentToken,
-          body: { text },
-        })
-          .then((res) => {
-            if (res?.reply) {
-              appendMessage('a', { sender: 'assistant', time: 'Just now', text: res.reply })
-            }
-          })
-          .catch(() => {
-            appendMessage('a', {
-              sender: 'assistant',
-              time: nowLabel,
-              text: 'Tell me your schedule or location, e.g. "Lunch at D6 until 3:20" or "What if I take 10 min?".',
-            })
-          })
       })
       return
     }
