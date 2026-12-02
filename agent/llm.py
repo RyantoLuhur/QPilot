@@ -29,6 +29,23 @@ def is_llm_configured() -> bool:
     return llm_configuration_status() == "ready"
 
 
+def _classify_provider_error(status: str | None, message: str | None) -> str:
+    detail = f"{status or ''} {message or ''}".lower()
+    if "location" in detail and ("not supported" in detail or "unsupported" in detail):
+        return "user_location_unsupported"
+    if "model" in detail and any(word in detail for word in ("not found", "not supported", "unavailable")):
+        return "model_unavailable"
+    if "api key" in detail or "api_key" in detail or "unauthenticated" in detail:
+        return "api_key_rejected"
+    if any(word in detail for word in ("quota", "resource_exhausted", "rate limit")):
+        return "quota_or_rate_limit"
+    if any(word in detail for word in ("invalid argument", "invalid_argument", "malformed")):
+        return "invalid_request"
+    if "failed_precondition" in detail:
+        return "failed_precondition"
+    return "provider_rejected_request"
+
+
 def generate_text(prompt: str, timeout_seconds: int = 8, trace_id: str | None = None) -> LlmResult:
     api_key = os.getenv("LLM_API_KEY")
     if not api_key:
@@ -63,9 +80,18 @@ def generate_text(prompt: str, timeout_seconds: int = 8, trace_id: str | None = 
     except Exception as exc:  # pragma: no cover - network/SDK failure path
         error_type = type(exc).__name__
         provider_status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
-        logger.error(
-            "stage=llm_request_failed trace_id=%s error_type=%s provider_status=%s",
-            trace_id or "none", error_type, provider_status or "unknown",
+        provider_reason = _classify_provider_error(
+            getattr(exc, "status", None),
+            getattr(exc, "message", None),
         )
-        safe_error = f"provider_http_{provider_status}" if isinstance(provider_status, int) else f"provider_error:{error_type}"
+        logger.error(
+            "stage=llm_request_failed trace_id=%s error_type=%s provider_status=%s provider_reason=%s",
+            trace_id or "none", error_type, provider_status or "unknown", provider_reason,
+        )
+        provider_state = getattr(exc, "status", None) or "unknown"
+        safe_error = (
+            f"provider_http_{provider_status}:{provider_state}:{provider_reason}"
+            if isinstance(provider_status, int)
+            else f"provider_error:{error_type}:{provider_reason}"
+        )
         return LlmResult(ok=False, error=safe_error)

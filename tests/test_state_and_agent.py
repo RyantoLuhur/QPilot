@@ -100,6 +100,14 @@ def test_student_text_is_redacted_before_provider_prompt():
     assert "+60" not in safe
 
 
+def test_llm_provider_errors_are_classified_without_logging_response_text():
+    from agent.llm import _classify_provider_error
+
+    assert _classify_provider_error("FAILED_PRECONDITION", "User location is not supported for the API use.") == "user_location_unsupported"
+    assert _classify_provider_error("INVALID_ARGUMENT", "Model not found.") == "model_unavailable"
+    assert _classify_provider_error("INVALID_ARGUMENT", "Request payload is malformed.") == "invalid_request"
+
+
 def test_parse_constraints_campus_and_intents():
     now = datetime(2026, 12, 8, 15, 0, tzinfo=KL)
     p1 = parse_constraints("Class at Block C until 3:30", now)
