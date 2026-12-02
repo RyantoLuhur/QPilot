@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import os
+import logging
 from dataclasses import dataclass
 from typing import Any
+
+logger = logging.getLogger("queuepilot.llm")
 
 
 @dataclass(frozen=True)
@@ -14,21 +17,32 @@ class LlmResult:
     error: str | None = None
 
 
+def llm_configuration_status() -> str:
+    if not os.getenv("LLM_API_KEY"):
+        return "not_configured"
+    if os.getenv("LLM_PROVIDER", "google").lower() not in {"google", "gemini"}:
+        return "unsupported_provider"
+    return "ready"
+
+
 def is_llm_configured() -> bool:
-    return bool(os.getenv("LLM_API_KEY")) and os.getenv("LLM_PROVIDER", "google").lower() in {"google", "gemini"}
+    return llm_configuration_status() == "ready"
 
 
-def generate_text(prompt: str, timeout_seconds: int = 8) -> LlmResult:
+def generate_text(prompt: str, timeout_seconds: int = 8, trace_id: str | None = None) -> LlmResult:
     api_key = os.getenv("LLM_API_KEY")
     if not api_key:
+        logger.warning("stage=llm_skipped trace_id=%s reason=not_configured", trace_id or "none")
         return LlmResult(ok=False, error="llm_not_configured")
 
     provider = os.getenv("LLM_PROVIDER", "google").lower()
     if provider not in {"google", "gemini"}:
+        logger.error("stage=llm_skipped trace_id=%s reason=unsupported_provider provider=%s", trace_id or "none", provider)
         return LlmResult(ok=False, error="unsupported_llm_provider")
 
     model = os.getenv("LLM_MODEL", "gemini-2.5-flash")
     try:
+        logger.info("stage=llm_request_started trace_id=%s provider=%s model=%s", trace_id or "none", provider, model)
         from google import genai
         from google.genai import types as genai_types
         client = genai.Client(
@@ -39,6 +53,19 @@ def generate_text(prompt: str, timeout_seconds: int = 8) -> LlmResult:
         usage: Any = getattr(response, "usage_metadata", None)
         in_tok = int(getattr(usage, "prompt_token_count", 0) or 0)
         out_tok = int(getattr(usage, "candidates_token_count", 0) or 0)
-        return LlmResult(ok=True, text=(response.text or "").strip(), input_tokens=in_tok, output_tokens=out_tok)
+        response_text = (response.text or "").strip()
+        logger.info(
+            "stage=llm_response_received trace_id=%s input_tokens=%s output_tokens=%s response_chars=%s",
+            trace_id or "none", in_tok, out_tok, len(response_text),
+        )
+        return LlmResult(ok=bool(response_text), text=response_text or None, input_tokens=in_tok, output_tokens=out_tok,
+                         error=None if response_text else "empty_response")
     except Exception as exc:  # pragma: no cover - network/SDK failure path
-        return LlmResult(ok=False, error=str(exc))
+        error_type = type(exc).__name__
+        provider_status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+        logger.error(
+            "stage=llm_request_failed trace_id=%s error_type=%s provider_status=%s",
+            trace_id or "none", error_type, provider_status or "unknown",
+        )
+        safe_error = f"provider_http_{provider_status}" if isinstance(provider_status, int) else f"provider_error:{error_type}"
+        return LlmResult(ok=False, error=safe_error)

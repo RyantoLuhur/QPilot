@@ -1,11 +1,12 @@
 const DEMO_SESSION_KEY = 'qp_demo_session_id'
 
 export class ApiClientError extends Error {
-  constructor(status, code, message, details = {}) {
+  constructor(status, code, message, details = {}, requestId = null) {
     super(message)
     this.status = status
     this.code = code
     this.details = details
+    this.requestId = requestId
   }
 }
 
@@ -24,12 +25,19 @@ export async function apiRequest(path, { method = 'GET', body, token, demoSessio
 
   const contentType = res.headers.get('content-type') || ''
   if (!contentType.includes('application/json')) {
-    throw new ApiClientError(res.status, 'backend_unavailable', 'Backend API is not reachable.')
+    throw new ApiClientError(
+      res.status,
+      'backend_unavailable',
+      'Backend API is not reachable.',
+      {},
+      res.headers.get('x-request-id'),
+    )
   }
 
   const data = await res.json()
   if (!res.ok) {
     const err = data?.error || {}
+    const requestId = res.headers.get('x-request-id')
     if (res.status === 401 && token && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('qp:auth-invalid'))
     }
@@ -38,6 +46,7 @@ export async function apiRequest(path, { method = 'GET', body, token, demoSessio
       err.code || 'request_failed',
       err.message || `Request failed (${res.status})`,
       err.details || {},
+      requestId,
     )
   }
   return data

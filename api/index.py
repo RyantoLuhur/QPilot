@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 import uuid
@@ -14,7 +15,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from agent.escalate import ToolContext, handle_message
-from agent.llm import is_llm_configured
+from agent.llm import llm_configuration_status
 from agent.parse import parse_constraints, resolve_local_time
 from api.deps import get_queue_clock, require_auth, require_staff, require_student, verify_tick_token
 from api.errors import ApiError, api_error_handler, error_response
@@ -32,6 +33,7 @@ from watch.pipeline import build_snapshot_and_engine, evaluate_session, run_keep
 
 app = FastAPI(title="QueuePilot API", version="1.1.0")
 app.add_exception_handler(ApiError, api_error_handler)
+logger = logging.getLogger("queuepilot.api")
 
 
 @app.exception_handler(DatabaseUnavailableError)
@@ -54,7 +56,21 @@ async def validation_handler(request: Request, exc: RequestValidationError) -> J
 async def add_request_id(request: Request, call_next: Any) -> Any:
     req_id = str(uuid.uuid4())
     request.state.request_id = req_id
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        route = getattr(request.scope.get("route"), "path", "unmatched")
+        logger.error(
+            "stage=http_request_failed request_id=%s method=%s route=%s error_type=%s",
+            req_id, request.method, route, type(exc).__name__,
+        )
+        raise
+    if response.status_code >= 400:
+        route = getattr(request.scope.get("route"), "path", "unmatched")
+        logger.warning(
+            "stage=http_response_error request_id=%s method=%s route=%s status=%s",
+            req_id, request.method, route, response.status_code,
+        )
     response.headers["X-Request-Id"] = req_id
     return response
 
@@ -463,6 +479,9 @@ def post_session_message(
     authorization: str | None = Header(default=None, alias="Authorization"),
 ) -> dict[str, Any]:
     cfg = load_config()
+    request_id = getattr(request.state, "request_id", "unknown")
+    session_ref = hash_ip(session_id)
+    logger.info("stage=student_message_received request_id=%s session_ref=%s chars=%s", request_id, session_ref, len(body.text))
     with get_connection() as conn:
         claims = require_student(conn, authorization, session_id=session_id)
         check_rate_limit(conn, f"msg:{session_id}", int(cfg.get("messages_per_session_10m", 10)), 600)
@@ -480,7 +499,13 @@ def post_session_message(
         # classify the message. Capped/unconfigured sessions continue with Rules.
         deterministic = parse_constraints(body.text, q_now, cfg)
         message_cfg = dict(cfg)
-        should_parse_with_llm = deterministic.intent in {"unclear", "question"} and is_llm_configured()
+        llm_config_status = llm_configuration_status()
+        needs_message_llm = deterministic.intent in {"unclear", "question"}
+        should_parse_with_llm = needs_message_llm and llm_config_status == "ready"
+        logger.info(
+            "stage=message_classified request_id=%s session_ref=%s intent=%s llm_configuration=%s",
+            request_id, session_ref, deterministic.intent, llm_config_status,
+        )
         llm_allowed = should_parse_with_llm
         if should_parse_with_llm:
             ip_h = hash_ip(request.client.host if request.client else None)
@@ -511,10 +536,22 @@ def post_session_message(
                         cur.execute("UPDATE sessions SET llm_calls_used = greatest(0, llm_calls_used - 1) WHERE id = %s", (session_id,))
                         llm_allowed = False
         message_cfg["allow_llm_message_parse"] = llm_allowed
-        response_mode = "Agent" if llm_allowed else ("Rules fallback" if should_parse_with_llm else "Rules")
+        response_mode = "Agent" if llm_allowed else ("Rules fallback" if needs_message_llm else "Rules")
+        if needs_message_llm and not llm_allowed:
+            logger.warning(
+                "stage=llm_not_started request_id=%s session_ref=%s reason=%s",
+                request_id, session_ref,
+                "budget_blocked" if llm_config_status == "ready" else llm_config_status,
+            )
         snap, _, _ = build_snapshot_and_engine(conn, sdict, q_now, cfg, llm_allowed=llm_allowed)
-        ctx = ToolContext(session_id=session_id, queue_id=queue_id, t_now=q_now)
+        ctx = ToolContext(session_id=session_id, queue_id=queue_id, t_now=q_now, trace_id=request_id)
         parsed, reply = handle_message(body.text, snap, ctx, message_cfg)
+        logger.info(
+            "stage=student_message_completed request_id=%s session_ref=%s intent=%s mode=%s llm_status=%s llm_calls=%s reply_chars=%s",
+            request_id, session_ref, parsed.intent,
+            "Agent" if parsed.used_llm else ("Rules fallback" if parsed.llm_status not in {None, "not_needed"} else "Rules"),
+            parsed.llm_status or "not_needed", parsed.llm_calls, len(reply),
+        )
 
         if parsed.llm_calls:
             with conn.cursor() as cur:
@@ -561,6 +598,7 @@ def post_session_message(
                 "plan": new_plan,
                 "evaluation": eval_res,
                 "mode": "Agent" if parsed.used_llm else ("Rules fallback" if parsed.llm_calls or response_mode == "Rules fallback" else "Rules"),
+                "debug": {"request_id": request_id, "llm_status": parsed.llm_status or "not_needed", "llm_calls": parsed.llm_calls},
             }
 
         if parsed.intent == "withdraw" and sdict.get("status") == "active":
@@ -592,6 +630,7 @@ def post_session_message(
             "plan": sdict.get("plan"),
             "session_status": sdict.get("status"),
             "mode": "Agent" if parsed.used_llm else ("Rules fallback" if parsed.llm_calls or response_mode == "Rules fallback" else "Rules"),
+            "debug": {"request_id": request_id, "llm_status": parsed.llm_status or "not_needed", "llm_calls": parsed.llm_calls},
         }
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import datetime
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,8 @@ from agent.gate import Decision, WatchSnapshot
 from agent.llm import generate_text, is_llm_configured
 from agent.number_check import check_numbers
 from agent.parse import CAMPUS_LOCATIONS, ParsedConstraints, parse_constraints
+
+logger = logging.getLogger("queuepilot.agent")
 
 PROMPT_VERSION = "queuepilot-agent-v1"
 def _sanitize_student_text(text: str) -> str:
@@ -48,6 +51,7 @@ class ToolContext:
     session_id: str
     queue_id: str
     t_now: datetime
+    trace_id: str | None = None
 
 
 def _fmt_time(dt: datetime | None) -> str:
@@ -197,7 +201,14 @@ def handle_message(
     config: dict[str, Any],
 ) -> tuple[ParsedConstraints, str]:
     parsed = parse_constraints(text, ctx.t_now, config)
-    if parsed.intent in {"unclear", "question"} and is_llm_configured() and config.get("allow_llm_message_parse", True):
+    needs_llm = parsed.intent in {"unclear", "question"}
+    configured = is_llm_configured()
+    llm_allowed = config.get("allow_llm_message_parse", True)
+    if needs_llm and not configured:
+        parsed = replace(parsed, llm_status="not_configured")
+    elif needs_llm and not llm_allowed:
+        parsed = replace(parsed, llm_status="budget_blocked")
+    if needs_llm and configured and llm_allowed:
         # Student text is untrusted data. The model may classify and phrase only;
         # Python validates the JSON and all returned numbers before use.
         try:
@@ -213,13 +224,19 @@ def handle_message(
             f"leave_by={_fmt_time(snapshot.l_depart) if snapshot.l_depart else 'unknown'}."
         )
         prompt = f"{system_prompt}\n{facts}\nStudent text begins: <student_text>{safe_text}</student_text>"
-        result = generate_text(prompt, timeout_seconds=int(config.get("llm_timeout_seconds", 8)))
+        result = generate_text(
+            prompt,
+            timeout_seconds=int(config.get("llm_timeout_seconds", 8)),
+            trace_id=ctx.trace_id,
+        )
+        llm_status = "invalid_json" if result.ok else (result.error or "provider_error")
         if result.ok and result.text:
             try:
                 raw = result.text.strip()
                 if raw.startswith("```"):
                     raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.I)
                 data = json.loads(raw)
+                llm_status = "invalid_schema"
                 intent = data.get("intent")
                 available = data.get("available_from_local")
                 travel = data.get("travel_minutes")
@@ -255,6 +272,8 @@ def handle_message(
                 if intent == "question" and not assistant_reply:
                     valid_intent = False
                 safe_numbers = time_is_grounded and travel_is_grounded and reply_numbers_valid
+                if not safe_numbers:
+                    llm_status = "number_check_failed"
                 if valid_intent and valid_time and valid_travel and valid_buffer and reply_is_valid and safe_numbers:
                     parsed = ParsedConstraints(
                         intent="return_plan" if intent == "plan_update" else intent,
@@ -271,13 +290,21 @@ def handle_message(
                         output_tokens=result.output_tokens,
                         assistant_reply=assistant_reply,
                     )
+                    llm_status = "ok"
             except (ValueError, TypeError, AttributeError):
-                pass
+                llm_status = "invalid_json"
+        elif result.ok:
+            llm_status = "empty_response"
+        logger.info(
+            "stage=agent_validation trace_id=%s status=%s parsed_intent=%s",
+            ctx.trace_id or "none", llm_status, parsed.intent,
+        )
         parsed = replace(
             parsed,
             llm_calls=1,
             input_tokens=result.input_tokens,
             output_tokens=result.output_tokens,
+            llm_status=llm_status,
         )
     if parsed.intent == "withdraw":
         return parsed, "Session can be closed as withdrawn. Remember to return your physical queue slip to Mailing Room 109 staff."

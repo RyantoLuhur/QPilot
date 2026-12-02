@@ -29,6 +29,7 @@ class ParsedConstraints:
     input_tokens: int = 0
     output_tokens: int = 0
     assistant_reply: str | None = None
+    llm_status: str | None = None
 
 
 def resolve_local_time(local_hhmm: str | None, queue_now: datetime) -> datetime | None:

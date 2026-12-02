@@ -67,6 +67,7 @@ export function ReturnPlanChat({
   const [dismissedAdvisoryIds, setDismissedAdvisoryIds] = useState(() => new Set())
   const scrollRef = useRef(null)
   const msgSeqRef = useRef(1)
+  const liveRequestPendingRef = useRef(false)
 
   useEffect(() => {
     const el = scrollRef.current
@@ -84,6 +85,7 @@ export function ReturnPlanChat({
   const handleSendMessage = (rawText) => {
     const text = rawText.trim()
     if (!text) return
+    if (studentToken && studentSessionId && !studentToken.startsWith('stu_') && liveRequestPendingRef.current) return
 
     const nowLabel = 'Just now'
     appendMessage('u', {
@@ -92,6 +94,76 @@ export function ReturnPlanChat({
       text,
     })
     setDraft('')
+
+    // A live student session is server-authoritative: parse, save, calculate,
+    // and answer in one request. Browser-only parsing remains for the demo.
+    if (studentToken && studentSessionId && !studentToken.startsWith('stu_')) {
+      liveRequestPendingRef.current = true
+      const clientTraceId = globalThis.crypto?.randomUUID?.() || `chat-${Date.now()}`
+      console.info('[QueuePilot chat] stage=user_message_submitted', {
+        clientTraceId,
+        chars: text.length,
+      })
+      console.info('[QueuePilot chat] stage=api_request_started', {
+        clientTraceId,
+        endpoint: '/api/sessions/{session_id}/message',
+      })
+      import('../api/client.js').then(({ apiRequest }) =>
+        apiRequest(`/api/sessions/${studentSessionId}/message`, {
+          method: 'POST',
+          token: studentToken,
+          body: { text },
+        }),
+      )
+        .then(async (res) => {
+          const requestId = res?.debug?.request_id
+          const logDetails = {
+            clientTraceId,
+            requestId,
+            intent: res?.intent,
+            mode: res?.mode,
+            llmStatus: res?.debug?.llm_status,
+            llmCalls: res?.debug?.llm_calls,
+            replyChars: res?.reply?.length ?? 0,
+          }
+          if (res?.mode === 'Rules fallback' || (res?.debug?.llm_status && !['ok', 'not_needed'].includes(res.debug.llm_status))) {
+            console.warn('[QueuePilot chat] stage=llm_fallback_or_error', logDetails)
+          } else {
+            console.info('[QueuePilot chat] stage=llm_response_ready', logDetails)
+          }
+          if (res?.intent === 'plan_update' || res?.intent === 'withdraw') {
+            await onPlanResolved?.(null, null)
+          }
+          appendMessage('a', {
+            sender: 'assistant',
+            time: 'Just now',
+            text: res?.reply || 'I could not process that message. Please try again.',
+            toolCalls: res?.intent === 'plan_update'
+              ? [
+                  { name: 'parse_constraints', status: 'complete', target: 'student message' },
+                  { name: 'compute_return_plan', status: 'complete', target: 'server saved plan' },
+                ]
+              : undefined,
+          })
+        })
+        .catch((err) => {
+          console.error('[QueuePilot chat] stage=api_request_failed', {
+            clientTraceId,
+            requestId: err?.requestId,
+            status: err?.status ?? null,
+            code: err?.code || err?.name || 'unknown_error',
+          })
+          appendMessage('a', {
+            sender: 'assistant',
+            time: nowLabel,
+            text: err?.message || 'I could not reach the queue server. Your plan was not changed; please try again.',
+          })
+        })
+        .finally(() => {
+          liveRequestPendingRef.current = false
+        })
+      return
+    }
 
     // 0. Greetings, thanks, and help
     if (/^(?:hi|hello|hey|yo|good\s*(?:morning|afternoon|evening)|halo|hai)[!?. ]*$/i.test(text)) {
@@ -208,7 +280,7 @@ export function ReturnPlanChat({
       return
     }
 
-    // 5. Contextual Return Plan parsing (supports partial info + multi-turn)
+    // 5. Contextual Return Plan parsing for the simulated demo only.
     const parsedTime = extractTimeMinutes(text)
     const parsedWalk = extractWalkContext(text)
 
@@ -287,34 +359,6 @@ export function ReturnPlanChat({
         text: reply,
         actionType: nextPlan.hasConflict ? 'negotiate' : undefined,
         conflictSnapshot: nextPlan.hasConflict ? nextPlan : undefined,
-      })
-      return
-    }
-
-    // Case D: Unclear input -> if live API is connected, let backend agent handle it; otherwise guide user
-    if (studentToken && studentSessionId && !studentToken.startsWith('stu_')) {
-      import('../api/client.js').then(({ apiRequest }) => {
-        apiRequest(`/api/sessions/${studentSessionId}/message`, {
-          method: 'POST',
-          token: studentToken,
-          body: { text },
-        })
-          .then((res) => {
-            if (res?.reply) {
-              appendMessage('a', {
-                sender: 'assistant',
-                time: 'Just now',
-                text: res.reply,
-              })
-            }
-          })
-          .catch(() => {
-            appendMessage('a', {
-              sender: 'assistant',
-              time: nowLabel,
-              text: 'I did not quite catch your timing or location. Try something like "Lunch at D6 until 3:20", "Block C, 10 min walk", or ask "What if I take 15 min?".',
-            })
-          })
       })
       return
     }
