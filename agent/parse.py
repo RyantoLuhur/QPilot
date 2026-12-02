@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
+
+KL_TZ = ZoneInfo("Asia/Kuala_Lumpur")
 
 
 CAMPUS_LOCATIONS = [
@@ -42,12 +45,13 @@ def resolve_local_time(local_hhmm: str | None, queue_now: datetime) -> datetime 
     minute = int(parts[1])
     if not (0 <= hour <= 23 and 0 <= minute <= 59):
         return None
-    candidate = queue_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-    if candidate < queue_now - timedelta(hours=1):
+    local_now = queue_now.astimezone(KL_TZ) if queue_now.tzinfo == timezone.utc else queue_now
+    candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    if candidate < local_now - timedelta(hours=1):
         # Handle 12-hour ambiguity if caller passed 03:30 for afternoon
         if 1 <= hour <= 11:
             pm_candidate = candidate.replace(hour=hour + 12)
-            if pm_candidate >= queue_now - timedelta(hours=1):
+            if pm_candidate >= local_now - timedelta(hours=1):
                 return pm_candidate
     return candidate
 

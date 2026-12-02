@@ -185,6 +185,12 @@ export function ReturnPlanChat({
                 ? availDate.getHours() * 60 + availDate.getMinutes()
                 : getNowTotalMins()
               const walkMins = Number.isFinite(res.plan.travel_minutes) ? res.plan.travel_minutes : 10
+              const fmtBackendIso = (iso, fallback) => {
+                if (!iso) return fallback
+                const d = new Date(iso)
+                if (Number.isNaN(d.getTime())) return fallback
+                return formatClockMinutes(d.getHours() * 60 + d.getMinutes())
+              }
               nextPlanObj = buildReturnPlanFromParts({
                 availableTotalMins: availMins,
                 availableText: availDate && !Number.isNaN(availDate.getTime())
@@ -193,9 +199,21 @@ export function ReturnPlanChat({
                 walkMinutes: walkMins,
                 locationLabel: res.plan.location_label || null,
               })
+              if (ev.leave_by_time) {
+                nextPlanObj.leaveByText = fmtBackendIso(ev.leave_by_time, nextPlanObj.leaveByText)
+              }
+              if (ev.safe_arrival_deadline) {
+                nextPlanObj.safeArrivalText = fmtBackendIso(ev.safe_arrival_deadline, nextPlanObj.safeArrivalText)
+              }
+              if (typeof ev.needed_shift_minutes === 'number') {
+                nextPlanObj.earlyMinutes = ev.needed_shift_minutes
+              }
               if (ev.conflict_state === 'negotiating') {
                 nextPlanObj.hasConflict = true
                 nextPlanObj.conflictState = 'negotiating'
+              } else if (ev.conflict_state === 'none') {
+                nextPlanObj.hasConflict = false
+                nextPlanObj.conflictState = 'none'
               }
               onPlanResolved(nextPlanObj, text)
             }

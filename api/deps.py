@@ -3,6 +3,7 @@ from __future__ import annotations
 import hmac
 from datetime import datetime, timezone
 from typing import Any
+from db.config import get_timezone
 
 from fastapi import Header
 
@@ -48,6 +49,7 @@ def verify_tick_token(x_tick_token: str | None = Header(default=None, alias="X-T
 
 
 def get_queue_clock(conn: Any, queue_id: str) -> datetime:
+    kl_tz = get_timezone()
     with conn.cursor() as cur:
         cur.execute("SELECT kind FROM queues WHERE id = %s", (queue_id,))
         qrow = cur.fetchone()
@@ -56,5 +58,5 @@ def get_queue_clock(conn: Any, queue_id: str) -> datetime:
             drow = cur.fetchone()
             if drow:
                 from demo.service import compute_virtual_now
-                return compute_virtual_now(dict(drow), datetime.now(timezone.utc))
-    return datetime.now(timezone.utc)
+                return compute_virtual_now(dict(drow), datetime.now(timezone.utc)).astimezone(kl_tz)
+    return datetime.now(kl_tz)
