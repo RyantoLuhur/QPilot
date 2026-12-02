@@ -363,13 +363,12 @@ A global `WATCH_MODE` setting (`agent`, `rules`, `basic`) lets the evaluation ru
 
 | Cap | Default (assumption) | On limit reached |
 | --- | --- | --- |
-| LLM calls per session | 5 | Rules fallback for the rest of the session |
 | LLM calls per IP per hour | 20 | `429 rate_limited` on message, Rules elsewhere |
 | LLM calls per day, all sessions | 500 `[CONFIRM]` with the account cap | Global Rules fallback |
 | Messages per session per 10 minutes | 10 | `429` |
 | Message length | 500 characters | `422` |
 
-Counters: `sessions.llm_calls_used`, `rate_limits` rows, `llm_usage` per day. The spending cap on the provider account is the last defence (Appendix B.7).
+Counters: `sessions.llm_calls_used` (usage metric only; it does not block a session), `rate_limits` rows, `llm_usage` per day. The spending cap on the provider account is the last defence (Appendix B.7).
 
 ### 9.7 Measuring the hybrid claim
 
@@ -697,7 +696,7 @@ Rate-limit counter pattern: `INSERT INTO rate_limits (key, window_start, count) 
 | `skip_auto_advance` | true | Staff `skip` |
 | `student_token_ttl_hours`, `staff_token_ttl_hours` | 12, 8 | Auth |
 | `demo_queue_ttl_hours` | 24 | Demo cleanup |
-| `llm_calls_per_session`, `llm_calls_per_ip_hour`, `llm_calls_per_day` | 5, 20, 500 | Caps |
+| `llm_calls_per_ip_hour`, `llm_calls_per_day` | 20, 500 | Caps; no per-session LLM cap |
 | `llm_timeout_seconds` | 8 | LLM adapter |
 | `event_eval_cap`, `tick_max_sessions`, `tick_time_budget_seconds` | 20, 50, 20 | Watch |
 | `watch_mode` | `agent` | `agent`, `rules`, `basic` |

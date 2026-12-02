@@ -511,24 +511,14 @@ def post_session_message(
         if should_parse_with_llm:
             ip_h = hash_ip(request.client.host if request.client else None)
             with conn.cursor() as cur:
-                cur.execute("SELECT llm_calls_used FROM sessions WHERE id = %s FOR UPDATE", (session_id,))
-                budget_row = cur.fetchone()
                 cur.execute("SELECT coalesce(calls, 0) AS calls FROM llm_usage WHERE day = CURRENT_DATE")
                 usage_row = cur.fetchone()
-            session_cap = int(cfg.get("llm_calls_per_session", 5))
             day_cap = int(cfg.get("llm_calls_per_day", 500))
-            session_calls_used = int((budget_row or {}).get("llm_calls_used", 0))
             daily_calls_used = int((usage_row or {}).get("calls", 0))
-            session_cap_hit = session_calls_used >= session_cap
             daily_cap_hit = daily_calls_used >= day_cap
-            if session_cap_hit or daily_cap_hit:
+            if daily_cap_hit:
                 llm_allowed = False
-                if session_cap_hit and daily_cap_hit:
-                    llm_block_reason = "session_and_daily_cap"
-                elif session_cap_hit:
-                    llm_block_reason = "session_cap"
-                else:
-                    llm_block_reason = "daily_cap"
+                llm_block_reason = "daily_cap"
             else:
                 check_rate_limit(conn, f"llm:{ip_h}", int(cfg.get("llm_calls_per_ip_hour", 20)), 3600)
                 with conn.cursor() as cur:
@@ -552,11 +542,9 @@ def post_session_message(
         response_mode = "Agent" if llm_allowed else ("Rules fallback" if needs_message_llm else "Rules")
         if needs_message_llm and not llm_allowed:
             logger.warning(
-                "stage=llm_not_started request_id=%s session_ref=%s reason=%s session_calls=%s session_cap=%s daily_calls=%s daily_cap=%s",
+                "stage=llm_not_started request_id=%s session_ref=%s reason=%s daily_calls=%s daily_cap=%s",
                 request_id, session_ref,
                 llm_block_reason or llm_config_status,
-                session_calls_used if should_parse_with_llm else "unknown",
-                session_cap if should_parse_with_llm else "unknown",
                 daily_calls_used if should_parse_with_llm else "unknown",
                 day_cap if should_parse_with_llm else "unknown",
             )

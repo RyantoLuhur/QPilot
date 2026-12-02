@@ -39,7 +39,6 @@ staff_token_ttl_hours: 8
 demo_queue_ttl_hours: 24
 
 # Cost & Abuse Caps (Backend PRD 9.6)
-llm_calls_per_session: 5
 llm_calls_per_ip_hour: 20
 llm_calls_per_day: 500
 messages_per_session_10m: 10

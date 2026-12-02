@@ -146,7 +146,7 @@ def build_snapshot_and_engine(
         sent_fingerprints=sent_fps,
         last_notification_at=last_notif_at,
         last_refresh_ask_at=last_refresh_at,
-        llm_allowed=llm_allowed and (int(session_row.get("llm_calls_used", 0)) < int(config.get("llm_calls_per_session", 5))),
+        llm_allowed=llm_allowed,
         watch_mode=str(config.get("watch_mode", "agent")),
     )
     return snap, eng_out, resolved

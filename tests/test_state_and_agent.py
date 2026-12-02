@@ -84,10 +84,10 @@ def test_agent_parser_rejects_prompt_injected_invented_numbers(monkeypatch):
         "Who are you?",
         snapshot,
         ToolContext("session", "queue", now),
-        {"allow_llm_message_parse": False, "llm_block_reason": "session_cap"},
+        {"allow_llm_message_parse": False, "llm_block_reason": "daily_cap"},
     )
     assert capped.llm_calls == 0
-    assert capped.llm_status == "session_cap"
+    assert capped.llm_status == "daily_cap"
 
 
 def test_student_text_is_redacted_before_provider_prompt():
