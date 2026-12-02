@@ -70,7 +70,7 @@ def _safe_provider_error_message(message: str | None, prompt: str, api_key: str)
     return safe[:400] or "(provider did not include error.message)"
 
 
-def generate_text(prompt: str, timeout_seconds: int = 10, trace_id: str | None = None) -> LlmResult:
+def generate_text(prompt: str, timeout_seconds: int = 20, trace_id: str | None = None) -> LlmResult:
     if not isinstance(prompt, str) or not prompt.strip():
         logger.error("stage=llm_request_rejected trace_id=%s reason=empty_or_invalid_prompt", trace_id or "none")
         return LlmResult(ok=False, error="empty_or_invalid_prompt")

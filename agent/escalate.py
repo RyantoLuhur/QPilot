@@ -143,7 +143,7 @@ def escalate(
         f"needed_shift_minutes={snapshot.needed_shift_minutes}. "
         "Write one concise, calm English sentence using ONLY these numbers/times."
     )
-    res = generate_text(prompt, timeout_seconds=int(config.get("llm_timeout_seconds", 10)))
+    res = generate_text(prompt, timeout_seconds=int(config.get("llm_timeout_seconds", 20)))
     if not res.ok or not res.text:
         return (
             Decision(
@@ -226,7 +226,7 @@ def handle_message(
         prompt = f"{system_prompt}\n{facts}\nStudent text begins: <student_text>{safe_text}</student_text>"
         result = generate_text(
             prompt,
-            timeout_seconds=int(config.get("llm_timeout_seconds", 10)),
+            timeout_seconds=int(config.get("llm_timeout_seconds", 20)),
             trace_id=ctx.trace_id,
         )
         llm_status = "invalid_json" if result.ok else (result.error or "provider_error")

@@ -43,7 +43,7 @@ llm_calls_per_ip_hour: 20
 llm_calls_per_day: 500
 messages_per_session_10m: 10
 max_message_length: 500
-llm_timeout_seconds: 10
+llm_timeout_seconds: 20
 
 # Watch & Tick
 event_eval_cap: 20
