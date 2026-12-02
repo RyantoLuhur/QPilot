@@ -169,13 +169,20 @@ def test_gemini_400_logs_sanitized_provider_message_and_returns_fallback_error(m
         models = FakeModels()
 
     import google.genai
+    client_options = []
+
+    def make_client(**kwargs):
+        client_options.append(kwargs["http_options"].timeout)
+        return FakeClient()
+
     monkeypatch.setenv("LLM_API_KEY", "test-secret")
     monkeypatch.setenv("LLM_MODEL", "gemini-3.8-flash")
-    monkeypatch.setattr(google.genai, "Client", lambda **kwargs: FakeClient())
+    monkeypatch.setattr(google.genai, "Client", make_client)
     caplog.set_level("INFO", logger="queuepilot.llm")
 
     result = llm_module.generate_text(
         "Instructions\nTrusted queue facts: called_number=10\nStudent text begins: <student_text>student private phrase</student_text>",
+        timeout_seconds=8,
         trace_id="regression-400",
     )
 
@@ -187,6 +194,8 @@ def test_gemini_400_logs_sanitized_provider_message_and_returns_fallback_error(m
     assert "test-secret" not in caplog.text
     assert "api_version=v1" in caplog.text
     assert "generation_config=none" in caplog.text
+    assert client_options == [10000]
+    assert "timeout_ms=10000" in caplog.text
 
 
 def test_gemini_400_keeps_rules_fallback(monkeypatch):

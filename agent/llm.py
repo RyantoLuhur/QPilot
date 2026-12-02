@@ -70,7 +70,7 @@ def _safe_provider_error_message(message: str | None, prompt: str, api_key: str)
     return safe[:400] or "(provider did not include error.message)"
 
 
-def generate_text(prompt: str, timeout_seconds: int = 8, trace_id: str | None = None) -> LlmResult:
+def generate_text(prompt: str, timeout_seconds: int = 10, trace_id: str | None = None) -> LlmResult:
     if not isinstance(prompt, str) or not prompt.strip():
         logger.error("stage=llm_request_rejected trace_id=%s reason=empty_or_invalid_prompt", trace_id or "none")
         return LlmResult(ok=False, error="empty_or_invalid_prompt")
@@ -86,13 +86,15 @@ def generate_text(prompt: str, timeout_seconds: int = 8, trace_id: str | None = 
         return LlmResult(ok=False, error="unsupported_llm_provider")
 
     model = os.getenv("LLM_MODEL", "gemini-2.5-flash")
+    # Gemini rejects manually configured deadlines below 10 seconds.
+    effective_timeout_ms = max(10, timeout_seconds) * 1000
     try:
         logger.info("stage=llm_request_started trace_id=%s provider=%s model=%s", trace_id or "none", provider, model)
         from google import genai
         from google.genai import types as genai_types
         client = genai.Client(
             api_key=api_key,
-            http_options=genai_types.HttpOptions(timeout=max(1, timeout_seconds) * 1000),
+            http_options=genai_types.HttpOptions(timeout=effective_timeout_ms),
         )
         api_client = getattr(client, "_api_client", None)
         client_http_options = getattr(api_client, "_http_options", None)
@@ -102,8 +104,8 @@ def generate_text(prompt: str, timeout_seconds: int = 8, trace_id: str | None = 
             or "sdk_default"
         )
         logger.info(
-            "stage=llm_payload_summary trace_id=%s api_version=%s model=%s contents_kind=text parts=1 content_chars=%s system_instruction=none generation_config=none safety_settings=none tools=none",
-            trace_id or "none", api_version, model, len(prompt),
+            "stage=llm_payload_summary trace_id=%s api_version=%s model=%s timeout_ms=%s contents_kind=text parts=1 content_chars=%s system_instruction=none generation_config=none safety_settings=none tools=none",
+            trace_id or "none", api_version, model, effective_timeout_ms, len(prompt),
         )
         response = client.models.generate_content(model=model, contents=prompt)
         usage: Any = getattr(response, "usage_metadata", None)
