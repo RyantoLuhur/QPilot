@@ -3,21 +3,67 @@ import { VStack, HStack } from '@astryxdesign/core/Layout'
 import { Grid } from '@astryxdesign/core/Grid'
 import { Card } from '@astryxdesign/core/Card'
 import { Section } from '@astryxdesign/core/Section'
+import { Banner } from '@astryxdesign/core/Banner'
 import { Heading, Text } from '@astryxdesign/core/Text'
 import { Button } from '@astryxdesign/core/Button'
 import { TextInput } from '@astryxdesign/core/TextInput'
 import { Token } from '@astryxdesign/core/Token'
 import { Divider } from '@astryxdesign/core/Divider'
-import { List, ListItem } from '@astryxdesign/core/List'
-import { SourceBadge, ConfirmDialog } from './SharedChrome.jsx'
+import { ScrollableArea } from '@astryxdesign/core/ScrollableArea'
+import { ConfirmDialog } from './SharedChrome.jsx'
 import { apiRequest, broadcastQueueSync, subscribeQueueRealtime } from '../api/client.js'
 
-const INITIAL_EVENTS = [
-  { id: 'e1', time: '3:14 PM', action: 'Called #27', detail: 'Counter 1 · Called from desk' },
-  { id: 'e2', time: '3:12 PM', action: 'Completed #24', detail: 'Counter 2 · Confirmed' },
-  { id: 'e3', time: '3:09 PM', action: 'Called #26', detail: 'Counter 2 · Called from desk' },
-  { id: 'e4', time: '3:05 PM', action: 'Skipped #23', detail: 'Counter 1 · No show after 5 subsequent calls' },
-]
+const EVENT_BADGE = {
+  called: { label: 'Called', color: 'blue' },
+  completed: { label: 'Done', color: 'green' },
+  skipped: { label: 'Skipped', color: 'orange' },
+  skip: { label: 'Skipped', color: 'orange' },
+  withdrawn: { label: 'Withdrawn', color: 'red' },
+  reset: { label: 'Reset', color: 'red' },
+  undo: { label: 'Undo', color: 'gray' },
+}
+
+function formatClockTime(isoOrDate) {
+  const d = isoOrDate ? new Date(isoOrDate) : new Date()
+  if (Number.isNaN(d.getTime())) return 'Just now'
+  return d.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  })
+}
+
+function buildInitialEvents(startNumber) {
+  return [
+    {
+      id: 'ev-init-1',
+      type: 'called',
+      time: formatClockTime(),
+      action: `Called #${startNumber}`,
+      detail: 'Main Counter · Ready at desk',
+    },
+  ]
+}
+
+function formatServerEventTitle(type, queueNumber) {
+  const numPart = queueNumber != null ? ` #${queueNumber}` : ''
+  switch (type) {
+    case 'called':
+    case 'call_next':
+      return `Called${numPart}`
+    case 'completed':
+      return `Completed${numPart}`
+    case 'skip':
+    case 'skipped':
+      return `Skipped${numPart}`
+    case 'withdrawn':
+      return `Withdrawn${numPart}`
+    case 'reset':
+      return `Reset${numPart}`
+    default:
+      return `${String(type || 'update').replace('_', ' ')}${numPart}`.trim()
+  }
+}
 
 function parsePositiveInt(val) {
   const trimmed = val.trim()
@@ -33,6 +79,7 @@ export function StaffView({
   staffToken,
   calledNumber: controlledCalled,
   onCalledNumberChange,
+  onSignOut,
 }) {
   const isLiveApi = Boolean(staffToken && !staffToken.startsWith('stf_'))
   const [internalCalled, setInternalCalled] = useState(1)
@@ -41,13 +88,13 @@ export function StaffView({
 
   const counterId = 'Main Counter'
   const [lastSynced, setLastSynced] = useState('Synced · live')
-  const [canUndoCall, setCanUndoCall] = useState(false)
+  const [undoSnapshot, setUndoSnapshot] = useState(null)
   const [actionNotice, setActionNotice] = useState(null)
   const [activeServing, setActiveServing] = useState(() =>
     [calledNumber].filter((n) => n > 0),
   )
 
-  const [skipInput, setSkipInput] = useState(String(calledNumber))
+  const [skipInput, setSkipInput] = useState('')
   const [skipError, setSkipError] = useState(null)
 
   const [withdrawnInput, setWithdrawnInput] = useState('')
@@ -56,9 +103,11 @@ export function StaffView({
   const [completedInput, setCompletedInput] = useState('')
   const [completedError, setCompletedError] = useState(null)
   const [showOtherComplete, setShowOtherComplete] = useState(false)
-  const [showAllEvents, setShowAllEvents] = useState(false)
 
-  const [events, setEvents] = useState(INITIAL_EVENTS)
+  const [events, setEvents] = useState(() => buildInitialEvents(calledNumber))
+  const [withdrawnNumbers, setWithdrawnNumbers] = useState([])
+  const [completedCount, setCompletedCount] = useState(0)
+  const [skippedCount, setSkippedCount] = useState(0)
   const [confirmAction, setConfirmAction] = useState(null)
   const eventSeq = useRef(1)
   const inFlightRef = useRef(0)
@@ -74,18 +123,23 @@ export function StaffView({
       if (inFlightRef.current > 0) return
       if (qstate.called_number != null) {
         setCalledNumber(qstate.called_number)
-        setSkipInput(String(qstate.called_number))
       }
       if (Array.isArray(qstate.active_numbers)) {
         setActiveServing(qstate.active_numbers)
       }
-      if (Array.isArray(evRes.events)) {
+      if (Array.isArray(evRes.events) && evRes.events.length > 0) {
+        const sorted = [...evRes.events].sort((a, b) => {
+          const ta = a.occurred_at ? new Date(a.occurred_at).getTime() : 0
+          const tb = b.occurred_at ? new Date(b.occurred_at).getTime() : 0
+          return tb - ta
+        })
         setEvents(
-          evRes.events.map((ev) => ({
+          sorted.slice(0, 25).map((ev) => ({
             id: String(ev.id),
-            time: ev.occurred_at ? new Date(ev.occurred_at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : 'Just now',
-            action: `${ev.type.replace('_', ' ')} #${ev.queue_number ?? ''}`.trim(),
-            detail: `Source level ${ev.source_level}`,
+            type: ev.type || 'called',
+            time: ev.occurred_at ? formatClockTime(ev.occurred_at) : 'Just now',
+            action: formatServerEventTitle(ev.type, ev.queue_number),
+            detail: counterId,
           })),
         )
       }
@@ -114,7 +168,7 @@ export function StaffView({
     }
   }, [isLiveApi, isDemo, staffToken, syncStaffState])
 
-  const sendStaffAction = (action, number, { skipSync = false } = {}) => {
+  const sendStaffAction = useCallback((action, number, { skipSync = false } = {}) => {
     if (!isLiveApi) return Promise.resolve({ ok: true, offline: true })
     inFlightRef.current += 1
     setLastSynced(`Saving (${inFlightRef.current})...`)
@@ -141,67 +195,130 @@ export function StaffView({
     })
     actionChainRef.current = run.catch(() => {})
     return run
-  }
+  }, [isLiveApi, staffToken, syncStaffState])
 
-  const pushEvent = (action, detail) => {
+  const pushEvent = useCallback((type, action, detail) => {
     eventSeq.current += 1
     setEvents((prev) => [
-      { id: `ev-${eventSeq.current}`, time: 'Just now', action, detail },
-      ...prev.slice(0, 9),
+      { id: `ev-${eventSeq.current}`, type, time: formatClockTime(), action, detail },
+      ...prev.slice(0, 24),
     ])
-  }
+  }, [])
 
-  const handleCallNext = async () => {
+  const getNextCallableNumber = useCallback(
+    (fromNum) => {
+      let candidate = fromNum + 1
+      const withdrawnSet = new Set(withdrawnNumbers)
+      while (withdrawnSet.has(candidate)) {
+        candidate += 1
+      }
+      return candidate
+    },
+    [withdrawnNumbers],
+  )
+
+  const handleCompleteAndCallNext = useCallback(async () => {
     const prevCalled = calledNumber
-    const optimisticNext = prevCalled + 1
+    const prevActive = activeServing
+    const shouldCompleteCurrent = prevActive.includes(prevCalled)
+    const optimisticNext = getNextCallableNumber(prevCalled)
+
+    const nextActive = [
+      ...prevActive.filter((n) => n !== prevCalled),
+      optimisticNext,
+    ]
+
+    setUndoSnapshot({
+      prevCalled,
+      prevActive,
+      newNumber: optimisticNext,
+      wasCompleted: shouldCompleteCurrent,
+    })
     setCalledNumber(optimisticNext)
-    setSkipInput(String(optimisticNext))
-    setSkipError(null)
-    setCanUndoCall(true)
-    setLastSynced('Syncing...')
-    setActiveServing([optimisticNext])
-    setActionNotice(`Called #${optimisticNext} at ${counterId}.`)
-    pushEvent(`Called #${optimisticNext}`, `${counterId} · Called from desk`)
+    setActiveServing(nextActive)
+    setLastSynced(isLiveApi ? 'Syncing...' : 'Saved locally')
+
+    if (shouldCompleteCurrent) {
+      setCompletedCount((c) => c + 1)
+      setActionNotice(`Completed #${prevCalled} and called #${optimisticNext} at ${counterId}.`)
+      pushEvent('completed', `Completed #${prevCalled} · Called #${optimisticNext}`, `${counterId} · Confirmed & called next`)
+    } else {
+      setActionNotice(`Called #${optimisticNext} at ${counterId}.`)
+      pushEvent('called', `Called #${optimisticNext}`, `${counterId} · Called from desk`)
+    }
 
     if (isLiveApi) {
+      if (shouldCompleteCurrent) {
+        await sendStaffAction('completed', prevCalled, { skipSync: true })
+      }
       const res = await sendStaffAction('call_next', null, { skipSync: true })
       if (!res?.ok) {
         setCalledNumber(prevCalled)
-        setSkipInput(String(prevCalled))
-        setActiveServing([prevCalled])
+        setActiveServing(prevActive)
+        setUndoSnapshot(null)
         return
       }
       if (res.data?.number != null && res.data.number !== optimisticNext && inFlightRef.current === 0) {
         setCalledNumber(res.data.number)
-        setSkipInput(String(res.data.number))
-        setActiveServing([res.data.number])
+        setActiveServing((curr) => [...curr.filter((n) => n !== optimisticNext), res.data.number])
         setActionNotice(`Called #${res.data.number} at ${counterId}.`)
       }
       if (inFlightRef.current === 0) {
         setLastSynced('Synced just now')
       }
     }
-  }
+  }, [calledNumber, activeServing, isLiveApi, setCalledNumber, pushEvent, sendStaffAction, getNextCallableNumber])
 
-  const handleUndoCall = () => {
-    if (!canUndoCall || calledNumber <= 1) return
-    const prevNum = calledNumber - 1
-    setActiveServing((prev) => prev.filter((n) => n !== calledNumber))
-    setCalledNumber(prevNum)
-    setSkipInput(String(prevNum))
-    setCanUndoCall(false)
-    setLastSynced('Synced just now')
-    setActionNotice(`Reverted call back to #${prevNum}.`)
-    pushEvent(`Reverted to #${prevNum}`, `${counterId} · Undo last call`)
+  useEffect(() => {
+    if (isDemo) return undefined
+    const handleKeyDown = (e) => {
+      if (e.code !== 'Space' || e.repeat || confirmAction) return
+      const tag = e.target?.tagName?.toUpperCase()
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        tag === 'BUTTON' ||
+        tag === 'A' ||
+        e.target?.isContentEditable
+      ) {
+        return
+      }
+      e.preventDefault()
+      handleCompleteAndCallNext()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isDemo, confirmAction, handleCompleteAndCallNext])
+
+  const handleUndoCall = async () => {
+    if (!undoSnapshot) return
+    const { prevCalled, prevActive, newNumber, wasCompleted } = undoSnapshot
+    setCalledNumber(prevCalled)
+    setActiveServing(prevActive)
+    if (wasCompleted) {
+      setCompletedCount((c) => Math.max(0, c - 1))
+    }
+    setUndoSnapshot(null)
+    setActionNotice(`Reverted call #${newNumber} back to #${prevCalled}.`)
+    pushEvent('undo', `Reverted to #${prevCalled}`, `${counterId} · Undo call #${newNumber}`)
+
+    if (isLiveApi) {
+      const res = await sendStaffAction('reset', prevCalled, { skipSync: true })
+      if (res?.ok && inFlightRef.current === 0) {
+        setLastSynced('Synced just now')
+      }
+    }
   }
 
   const completeNumber = (num) => {
     sendStaffAction('completed', num)
     setCompletedError(null)
-    setLastSynced('Synced just now')
+    setCompletedCount((c) => c + 1)
+    setLastSynced(isLiveApi ? 'Synced just now' : 'Saved locally')
     setActiveServing((prev) => prev.filter((n) => n !== num))
     setActionNotice(`Marked #${num} as completed at ${counterId}.`)
-    pushEvent(`Completed #${num}`, `${counterId} · Confirmed`)
+    pushEvent('completed', `Completed #${num}`, `${counterId} · Confirmed`)
   }
 
   const handleCompletedSubmit = () => {
@@ -234,128 +351,200 @@ export function StaffView({
     setConfirmAction({ type: 'withdrawn', number: num })
   }
 
+  const isCurrentActive = activeServing.includes(calledNumber)
+  const earlierPending = activeServing.filter((n) => n !== calledNumber)
+  const nextCallableNumber = getNextCallableNumber(calledNumber)
+  const primaryLabel = isCurrentActive
+    ? `Complete #${calledNumber} & Call Next (#${nextCallableNumber})`
+    : `Call Next (#${nextCallableNumber})`
+
+  const upcomingNumbers = []
+  let probe = calledNumber + 1
+  const withdrawnSet = new Set(withdrawnNumbers)
+  while (upcomingNumbers.length < 5) {
+    if (!withdrawnSet.has(probe)) {
+      upcomingNumbers.push(probe)
+    }
+    probe += 1
+  }
+
   return (
     <VStack gap={4} width="100%">
+      {!isLiveApi && !isDemo && (
+        <Banner
+          status="warning"
+          collapsible={false}
+          title="Offline demo mode"
+          description="Changes stay in this browser only and will not sync to students or other counters. Sign in again to reconnect to the live queue."
+          endContent={
+            onSignOut ? (
+              <Button
+                label="Sign in again"
+                variant="secondary"
+                size="sm"
+                onClick={onSignOut}
+              />
+            ) : null
+          }
+        />
+      )}
+
       <Section variant="surface" padding={3}>
         <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
-          <HStack gap={2} vAlign="center" wrap="wrap">
-            <Text type="label" weight="semibold">
-              Mailing Room 109 · Main Counter
-            </Text>
-          </HStack>
+          <Text type="body" weight="semibold">
+            Mailing Room 109 · Main Counter
+          </Text>
 
           <HStack gap={2} vAlign="center" wrap="wrap">
-            <Token
-              label={isLiveApi ? lastSynced : 'Offline mock (re-login to sync)'}
-              color={isLiveApi ? 'green' : 'orange'}
-              size="sm"
-            />
+            {isLiveApi && (
+              <Token label={lastSynced} color="green" size="sm" />
+            )}
             <Button
               label="Sync now"
-              variant="ghost"
+              variant="secondary"
               size="sm"
               onClick={() => {
-                setLastSynced('Synced just now')
+                setLastSynced(isLiveApi ? 'Synced just now' : 'Saved locally')
                 syncStaffState()
               }}
             />
-            {!isDemo && (
-              <Button
-                label="Reset (#1)"
-                variant="ghost"
-                size="sm"
-                onClick={async () => {
-                  const res = await sendStaffAction('reset', 1)
-                  if (!isLiveApi || res?.ok) {
-                    broadcastQueueSync({ action: 'reset', number: 1 })
-                    setCalledNumber(1)
-                    setSkipInput('1')
-                    setActiveServing([1])
-                    setActionNotice('Queue reset to #1.')
-                  }
-                }}
-              />
-            )}
           </HStack>
         </HStack>
       </Section>
 
-      <Grid columns={isDemo ? 1 : { minWidth: 300, max: 2 }} gap={isDemo ? 4 : 6} align="start">
+      <Grid columns={isDemo ? 1 : { minWidth: 340, max: 2 }} gap={isDemo ? 4 : 6} align="start">
         <VStack gap={isDemo ? 4 : 6}>
           <Card padding={6}>
             <VStack gap={5}>
               <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
                 <Heading level={isDemo ? 2 : 1}>Queue Control</Heading>
-                <HStack gap={2} wrap="wrap">
-                  <SourceBadge level={isDemo ? 3 : 1} />
-                  <Token label="12 active sessions" color="gray" size="sm" />
-                </HStack>
+                {undoSnapshot && (
+                  <Button
+                    label={`Undo #${undoSnapshot.newNumber}`}
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleUndoCall}
+                  />
+                )}
               </HStack>
 
-              <HStack hAlign="between" vAlign="center" wrap="wrap" gap={4}>
-                <VStack gap={1} aria-live="polite">
-                  <Text type="supporting" color="secondary">
-                    Current called number
-                  </Text>
-                  <Heading level={isDemo ? 3 : 2} type="display-2">
+              <VStack gap={2} aria-live="polite">
+                <Text type="label" color="secondary">
+                  Current called number
+                </Text>
+                <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
+                  <Heading level={isDemo ? 3 : 2} type="display-1">
                     #{calledNumber}
                   </Heading>
-                  <Text type="supporting" color="secondary">
-                    {counterId} · Serving: {activeServing.length > 0 ? activeServing.map((n) => `#${n}`).join(', ') : 'None'}
-                  </Text>
-                </VStack>
-
-                <HStack gap={2} wrap="wrap" vAlign="center">
                   <Button
-                    label={`Call next (#${calledNumber + 1})`}
-                    variant={isDemo ? 'secondary' : 'primary'}
-                    size="lg"
-                    onClick={handleCallNext}
+                    label={`Skip #${calledNumber}`}
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setConfirmAction({ type: 'skip', number: calledNumber })}
                   />
-                  {canUndoCall && (
-                    <Button
-                      label="Undo"
-                      variant="ghost"
-                      size="sm"
-                      onClick={handleUndoCall}
-                    />
-                  )}
                 </HStack>
-              </HStack>
+                <Text type="body" color="secondary">
+                  {counterId} · Serving:{' '}
+                  {activeServing.length > 0 ? activeServing.map((n) => `#${n}`).join(', ') : 'None'}
+                </Text>
+              </VStack>
+
+              <VStack gap={2}>
+                <Button
+                  label={primaryLabel}
+                  variant={isDemo ? 'secondary' : 'primary'}
+                  size="lg"
+                  onClick={handleCompleteAndCallNext}
+                />
+                {!isDemo && (
+                  <Text type="supporting" color="secondary">
+                    Shortcut: press Spacebar when not typing in a field.
+                  </Text>
+                )}
+              </VStack>
+
+              <Divider />
+
+              <VStack gap={2}>
+                <Text type="label" color="secondary">
+                  Next in line
+                </Text>
+                <HStack gap={2} wrap="wrap" vAlign="center">
+                  {upcomingNumbers.map((num, idx) => (
+                    <Token
+                      key={num}
+                      label={idx === 0 ? `#${num} · Next up` : `#${num}`}
+                      color={idx === 0 ? 'blue' : 'gray'}
+                      size="md"
+                    />
+                  ))}
+                </HStack>
+              </VStack>
 
               <Divider />
 
               <VStack gap={3}>
                 <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-                  <Text type="label" weight="semibold" color="secondary">
-                    Confirm completed
+                  <Text type="body" weight="semibold">
+                    Earlier pending numbers
                   </Text>
                   <Button
-                    label={showOtherComplete ? 'Hide manual input' : 'Other number...'}
-                    variant="ghost"
+                    label={showOtherComplete ? 'Hide manual entry' : 'Complete another number'}
+                    variant="secondary"
                     size="sm"
                     onClick={() => setShowOtherComplete((prev) => !prev)}
                   />
                 </HStack>
 
-                {activeServing.length > 0 && (
-                  <HStack gap={2} wrap="wrap">
-                    {activeServing.map((num) => (
-                      <Button
-                        key={num}
-                        label={`Complete #${num}`}
-                        variant="secondary"
-                        size="sm"
-                        onClick={() => completeNumber(num)}
-                      />
-                    ))}
-                  </HStack>
+                {earlierPending.length > 0 ? (
+                  <VStack gap={2}>
+                    {earlierPending.map((num) => {
+                      const callsAfter = Math.max(0, calledNumber - num)
+                      const readyToSkip = callsAfter >= 5
+                      return (
+                        <HStack key={num} hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+                          <HStack gap={2} vAlign="center" wrap="wrap">
+                            <Text type="body" weight="semibold">
+                              #{num}
+                            </Text>
+                            <Token
+                              label={
+                                readyToSkip
+                                  ? `${callsAfter} calls after · Ready to skip`
+                                  : `${callsAfter} / 5 calls after`
+                              }
+                              color={readyToSkip ? 'orange' : 'gray'}
+                              size="sm"
+                            />
+                          </HStack>
+                          <HStack gap={2} vAlign="center">
+                            <Button
+                              label={`Complete #${num}`}
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => completeNumber(num)}
+                            />
+                            <Button
+                              label={`Skip #${num}`}
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => setConfirmAction({ type: 'skip', number: num })}
+                            />
+                          </HStack>
+                        </HStack>
+                      )
+                    })}
+                  </VStack>
+                ) : (
+                  <Text type="supporting" color="secondary">
+                    No earlier numbers waiting at the counter.
+                  </Text>
                 )}
 
                 {showOtherComplete && (
                   <HStack gap={2} vAlign="end" wrap="wrap">
                     <TextInput
-                      label="Other number"
+                      label="Complete a specific number"
                       value={completedInput}
                       onChange={(val) => {
                         setCompletedInput(val)
@@ -367,7 +556,7 @@ export function StaffView({
                       onEnter={handleCompletedSubmit}
                     />
                     <Button
-                      label="Complete"
+                      label="Mark completed"
                       variant="secondary"
                       size="sm"
                       isDisabled={!completedInput.trim()}
@@ -378,7 +567,7 @@ export function StaffView({
               </VStack>
 
               {actionNotice && (
-                <Text type="supporting" color="accent" aria-live="polite">
+                <Text type="body" color="accent" aria-live="polite">
                   {actionNotice}
                 </Text>
               )}
@@ -391,32 +580,30 @@ export function StaffView({
             </VStack>
           </Card>
 
-          <Section variant="surface" padding={5}>
+          <Card padding={6}>
             <VStack gap={4}>
               <VStack gap={1}>
-                <Text type="label" weight="semibold" color="secondary">
-                  Exception Controls
-                </Text>
-                <Text type="supporting" color="secondary">
+                <Heading level={2}>Exception Controls</Heading>
+                <Text type="body" color="secondary">
                   Mark a number skipped if the student has not arrived after 5 subsequent calls.
                 </Text>
               </VStack>
 
               <HStack gap={2} vAlign="end" wrap="wrap">
                 <TextInput
-                  label="Skip number"
+                  label="Skip another number"
                   value={skipInput}
                   onChange={(val) => {
                     setSkipInput(val)
                     if (skipError) setSkipError(null)
                   }}
-                  placeholder="e.g. 27"
+                  placeholder="Enter ticket #"
                   size="sm"
                   status={skipError ? { type: 'error', message: skipError } : undefined}
                   onEnter={handleRequestSkip}
                 />
                 <Button
-                  label="Skip"
+                  label="Skip number"
                   variant="secondary"
                   size="sm"
                   isDisabled={!skipInput.trim()}
@@ -424,71 +611,150 @@ export function StaffView({
                 />
               </HStack>
 
-              <Divider />
-
               <HStack gap={2} vAlign="end" wrap="wrap">
                 <TextInput
-                  label="Mark withdrawn"
+                  label="Withdrawn ticket number"
                   value={withdrawnInput}
                   onChange={(val) => {
                     setWithdrawnInput(val)
                     if (withdrawnError) setWithdrawnError(null)
                   }}
-                  placeholder="e.g. 31"
+                  placeholder="Enter ticket #"
                   size="sm"
                   status={withdrawnError ? { type: 'error', message: withdrawnError } : undefined}
                   onEnter={handleRequestWithdrawn}
                 />
                 <Button
-                  label="Withdrawn"
+                  label="Mark withdrawn"
                   variant="secondary"
                   size="sm"
                   isDisabled={!withdrawnInput.trim()}
                   onClick={handleRequestWithdrawn}
                 />
               </HStack>
+              <Text type="supporting" color="secondary">
+                Withdrawn numbers are skipped automatically when calling next and removed from downstream ETA.
+              </Text>
+              {withdrawnNumbers.length > 0 && (
+                <HStack gap={2} wrap="wrap" vAlign="center">
+                  <Text type="supporting" color="secondary">
+                    Withdrawn this session:
+                  </Text>
+                  {withdrawnNumbers.map((num) => (
+                    <Token key={num} label={`#${num}`} color="red" size="sm" />
+                  ))}
+                </HStack>
+              )}
+
+              {!isDemo && (
+                <>
+                  <Divider />
+                  <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
+                    <VStack gap={1}>
+                      <Text type="body" weight="semibold">
+                        Reset queue counter
+                      </Text>
+                      <Text type="supporting" color="secondary">
+                        Returns the active counter to #1 for all displays.
+                      </Text>
+                    </VStack>
+                    <Button
+                      label="Reset to #1"
+                      variant="destructive"
+                      size="sm"
+                      onClick={() => setConfirmAction({ type: 'reset', number: 1 })}
+                    />
+                  </HStack>
+                </>
+              )}
             </VStack>
-          </Section>
+          </Card>
         </VStack>
 
-        <Card padding={5}>
-          <VStack gap={3}>
-            <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-              <Heading level={2}>Recent activity</Heading>
-              <HStack gap={2} vAlign="center">
-                <Token label={`${events.length} logged`} color="gray" size="sm" />
-                {events.length > 5 && (
-                  <Button
-                    label={showAllEvents ? 'Show less' : `Show all (${events.length})`}
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShowAllEvents((prev) => !prev)}
-                  />
-                )}
+        <VStack gap={isDemo ? 4 : 6}>
+          <Card padding={6}>
+            <VStack gap={4}>
+              <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+                <Heading level={2}>Desk Summary</Heading>
+                <Text type="supporting" color="secondary">
+                  This session
+                </Text>
               </HStack>
-            </HStack>
-            <Divider />
-            <List hasDividers density="compact">
-              {(showAllEvents ? events : events.slice(0, 5)).map((ev) => (
-                <ListItem
-                  key={ev.id}
-                  itemKey={ev.id}
-                  label={<Text type="body">{ev.action}</Text>}
-                  description={
+              <Grid columns={4} gap={3} align="stretch">
+                <Section variant="surface" padding={3}>
+                  <VStack gap={1}>
                     <Text type="supporting" color="secondary">
-                      {ev.detail}
+                      Next up
                     </Text>
-                  }
-                  endContent={
+                    <Heading level={3}>#{nextCallableNumber}</Heading>
+                  </VStack>
+                </Section>
+                <Section variant="surface" padding={3}>
+                  <VStack gap={1}>
                     <Text type="supporting" color="secondary">
-                      {ev.time}
+                      At counter
                     </Text>
-                  }
-                />
-              ))}
-            </List>
-          </VStack>
-        </Card>
+                    <Heading level={3}>{activeServing.length}</Heading>
+                  </VStack>
+                </Section>
+                <Section variant="surface" padding={3}>
+                  <VStack gap={1}>
+                    <Text type="supporting" color="secondary">
+                      Completed
+                    </Text>
+                    <Heading level={3}>{completedCount}</Heading>
+                  </VStack>
+                </Section>
+                <Section variant="surface" padding={3}>
+                  <VStack gap={1}>
+                    <Text type="supporting" color="secondary">
+                      Skipped
+                    </Text>
+                    <Heading level={3}>{skippedCount}</Heading>
+                  </VStack>
+                </Section>
+              </Grid>
+            </VStack>
+          </Card>
+
+          <Card padding={6}>
+            <VStack gap={3}>
+              <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+                <Heading level={2}>Recent activity</Heading>
+                <Text type="supporting" color="secondary">
+                  Newest first · Scroll for history
+                </Text>
+              </HStack>
+              <Divider />
+              <ScrollableArea axis="block" label="Recent activity log" height={420}>
+                <VStack gap={3} paddingInlineEnd={2}>
+                  {events.map((ev, idx) => {
+                    const badge = EVENT_BADGE[ev.type] || { label: 'Update', color: 'gray' }
+                    return (
+                      <VStack key={ev.id} gap={2}>
+                        {idx > 0 && <Divider />}
+                        <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+                          <HStack gap={2} vAlign="center" wrap="wrap">
+                            <Token label={badge.label} color={badge.color} size="sm" />
+                            <Text type="body" weight="semibold">
+                              {ev.action}
+                            </Text>
+                          </HStack>
+                          <Text type="supporting" color="secondary">
+                            {ev.time}
+                          </Text>
+                        </HStack>
+                        <Text type="supporting" color="secondary">
+                          {ev.detail}
+                        </Text>
+                      </VStack>
+                    )
+                  })}
+                </VStack>
+              </ScrollableArea>
+            </VStack>
+          </Card>
+        </VStack>
       </Grid>
 
       <ConfirmDialog
@@ -497,28 +763,57 @@ export function StaffView({
           if (!open) setConfirmAction(null)
         }}
         title={
-          confirmAction?.type === 'skip'
-            ? `Skip number #${confirmAction?.number ?? ''}?`
-            : `Mark number #${confirmAction?.number ?? ''} as withdrawn?`
+          confirmAction?.type === 'reset'
+            ? 'Reset queue counter to #1?'
+            : confirmAction?.type === 'skip'
+              ? `Skip number #${confirmAction?.number ?? ''}?`
+              : `Mark number #${confirmAction?.number ?? ''} as withdrawn?`
         }
         description={
-          confirmAction?.type === 'skip'
-            ? 'This marks the number as skipped in the queue event log.'
-            : 'This removes the number from the ETA calculation of numbers behind it.'
+          confirmAction?.type === 'reset'
+            ? 'This resets the active queue number to #1 for all connected staff and student screens.'
+            : confirmAction?.type === 'skip'
+              ? 'This marks the number as skipped in the queue event log.'
+              : 'This removes the number from the ETA calculation of numbers behind it.'
         }
-        actionLabel={confirmAction?.type === 'skip' ? 'Confirm skip' : 'Confirm withdrawn'}
-        onAction={() => {
-          setLastSynced('Synced just now')
-          if (confirmAction?.type === 'skip') {
+        actionLabel={
+          confirmAction?.type === 'reset'
+            ? 'Confirm reset'
+            : confirmAction?.type === 'skip'
+              ? 'Confirm skip'
+              : 'Confirm withdrawn'
+        }
+        onAction={async () => {
+          setLastSynced(isLiveApi ? 'Synced just now' : 'Saved locally')
+          if (confirmAction?.type === 'reset') {
+            const res = await sendStaffAction('reset', 1)
+            if (!isLiveApi || res?.ok) {
+              broadcastQueueSync({ action: 'reset', number: 1 })
+              setCalledNumber(1)
+              setActiveServing([1])
+              setUndoSnapshot(null)
+              setWithdrawnNumbers([])
+              setCompletedCount(0)
+              setSkippedCount(0)
+              setSkipInput('')
+              setActionNotice('Queue reset to #1.')
+              pushEvent('reset', 'Reset to #1', `${counterId} · Queue counter reset`)
+            }
+          } else if (confirmAction?.type === 'skip') {
             sendStaffAction('skip', confirmAction.number)
             setActiveServing((prev) => prev.filter((n) => n !== confirmAction.number))
+            setSkippedCount((c) => c + 1)
             setActionNotice(`Skipped #${confirmAction.number} at ${counterId}.`)
-            pushEvent(`Skipped #${confirmAction.number}`, `${counterId} · Confirmed`)
+            pushEvent('skipped', `Skipped #${confirmAction.number}`, `${counterId} · Confirmed`)
+            setSkipInput('')
           } else if (confirmAction?.type === 'withdrawn') {
             sendStaffAction('withdrawn', confirmAction.number)
             setActiveServing((prev) => prev.filter((n) => n !== confirmAction.number))
-            setActionNotice(`Marked #${confirmAction.number} as withdrawn.`)
-            pushEvent(`Withdrawn #${confirmAction.number}`, `${counterId} · Removed from downstream ETA`)
+            setWithdrawnNumbers((prev) =>
+              prev.includes(confirmAction.number) ? prev : [...prev, confirmAction.number].sort((a, b) => a - b),
+            )
+            setActionNotice(`Marked #${confirmAction.number} as withdrawn. Call Next will skip #${confirmAction.number}.`)
+            pushEvent('withdrawn', `Withdrawn #${confirmAction.number}`, `${counterId} · Skipped automatically`)
             setWithdrawnInput('')
           }
           setConfirmAction(null)

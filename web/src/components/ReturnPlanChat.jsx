@@ -23,9 +23,9 @@ import {
 
 const QUICK_PROMPTS = [
   'Class at Block C until 3:30',
-  'Having lunch at D6, free in 15 min',
-  'What if I stop by Library for 10 min?',
-  'How many numbers ahead?',
+  'Lunch at D6, free in 15 min',
+  'What if I take 10 min?',
+  'How many ahead?',
 ]
 
 export function ReturnPlanChat({
@@ -47,8 +47,8 @@ export function ReturnPlanChat({
         {
           id: 'm-init',
           sender: 'assistant',
-          time: '3:06 PM',
-          text: `Hi, I am tracking Ticket #${registeredNumber} (${numbersAhead} numbers ahead). Your current plan gives you until ${parsedPlan.leaveByText} to leave for Mailing Room 109. Tell me where you are, when you are free, or ask a "what if" question.`,
+          time: 'Just now',
+          text: `Tracking Ticket #${registeredNumber} (${numbersAhead} ahead of #${currentCalled}). Your current leave-by time is ${parsedPlan.leaveByText}. Tell me if your schedule changes.`,
         },
       ]
     }
@@ -57,7 +57,7 @@ export function ReturnPlanChat({
         id: 'm-init',
         sender: 'assistant',
         time: 'Just now',
-        text: `Hi, I am tracking Ticket #${registeredNumber || '42'}. Tell me what you are doing (for example, "Having lunch at D6 until 3:20" or "Class at Block C, 10 min walk"), and I will figure out when you need to head back.`,
+        text: `Tracking Ticket #${registeredNumber || '42'} (${numbersAhead} ahead of #${currentCalled}). Tell me where you are or when you are free, and I will calculate when to head back.`,
       },
     ]
   })
@@ -65,9 +65,9 @@ export function ReturnPlanChat({
   const [draft, setDraft] = useState('')
   const [pendingAvailability, setPendingAvailability] = useState(null)
   const [dismissedAdvisoryIds, setDismissedAdvisoryIds] = useState(() => new Set())
+  const [savedMessageIds, setSavedMessageIds] = useState(() => new Set())
   const scrollRef = useRef(null)
   const msgSeqRef = useRef(1)
-  const liveRequestPendingRef = useRef(false)
 
   useEffect(() => {
     const el = scrollRef.current
@@ -82,10 +82,14 @@ export function ReturnPlanChat({
     setMessages((prev) => [...prev, { ...msg, id }])
   }
 
+  const handleSaveCandidatePlan = (msgId, planCandidate, rawText) => {
+    onPlanResolved(planCandidate, rawText)
+    setSavedMessageIds((prev) => new Set(prev).add(msgId))
+  }
+
   const handleSendMessage = (rawText) => {
     const text = rawText.trim()
     if (!text) return
-    if (studentToken && studentSessionId && !studentToken.startsWith('stu_') && liveRequestPendingRef.current) return
 
     const nowLabel = 'Just now'
     appendMessage('u', {
@@ -94,76 +98,6 @@ export function ReturnPlanChat({
       text,
     })
     setDraft('')
-
-    // A live student session is server-authoritative: parse, save, calculate,
-    // and answer in one request. Browser-only parsing remains for the demo.
-    if (studentToken && studentSessionId && !studentToken.startsWith('stu_')) {
-      liveRequestPendingRef.current = true
-      const clientTraceId = globalThis.crypto?.randomUUID?.() || `chat-${Date.now()}`
-      console.info('[QueuePilot chat] stage=user_message_submitted', {
-        clientTraceId,
-        chars: text.length,
-      })
-      console.info('[QueuePilot chat] stage=api_request_started', {
-        clientTraceId,
-        endpoint: '/api/sessions/{session_id}/message',
-      })
-      import('../api/client.js').then(({ apiRequest }) =>
-        apiRequest(`/api/sessions/${studentSessionId}/message`, {
-          method: 'POST',
-          token: studentToken,
-          body: { text },
-        }),
-      )
-        .then(async (res) => {
-          const requestId = res?.debug?.request_id
-          const logDetails = {
-            clientTraceId,
-            requestId,
-            intent: res?.intent,
-            mode: res?.mode,
-            llmStatus: res?.debug?.llm_status,
-            llmCalls: res?.debug?.llm_calls,
-            replyChars: res?.reply?.length ?? 0,
-          }
-          if (res?.mode === 'Rules fallback' || (res?.debug?.llm_status && !['ok', 'not_needed'].includes(res.debug.llm_status))) {
-            console.warn('[QueuePilot chat] stage=llm_fallback_or_error', logDetails)
-          } else {
-            console.info('[QueuePilot chat] stage=llm_response_ready', logDetails)
-          }
-          if (res?.intent === 'plan_update' || res?.intent === 'withdraw') {
-            await onPlanResolved?.(null, null)
-          }
-          appendMessage('a', {
-            sender: 'assistant',
-            time: 'Just now',
-            text: res?.reply || 'I could not process that message. Please try again.',
-            toolCalls: res?.intent === 'plan_update'
-              ? [
-                  { name: 'parse_constraints', status: 'complete', target: 'student message' },
-                  { name: 'compute_return_plan', status: 'complete', target: 'server saved plan' },
-                ]
-              : undefined,
-          })
-        })
-        .catch((err) => {
-          console.error('[QueuePilot chat] stage=api_request_failed', {
-            clientTraceId,
-            requestId: err?.requestId,
-            status: err?.status ?? null,
-            code: err?.code || err?.name || 'unknown_error',
-          })
-          appendMessage('a', {
-            sender: 'assistant',
-            time: nowLabel,
-            text: err?.message || 'I could not reach the queue server. Your plan was not changed; please try again.',
-          })
-        })
-        .finally(() => {
-          liveRequestPendingRef.current = false
-        })
-      return
-    }
 
     // 0. Greetings, thanks, and help
     if (/^(?:hi|hello|hey|yo|good\s*(?:morning|afternoon|evening)|halo|hai)[!?. ]*$/i.test(text)) {
@@ -191,12 +125,12 @@ export function ReturnPlanChat({
       appendMessage('a', {
         sender: 'assistant',
         time: nowLabel,
-        text: 'You can tell me your schedule or campus block (for example "Lunch at D6 until 3:20"), ask "what if" questions ("What if I stop by Library for 10 min?"), check queue status, or withdraw if you cannot collect today.',
+        text: 'Tell me your class end time or campus block (e.g. "Lunch at D6 until 3:20"), ask "What if I take 10 min?", check queue status, or withdraw if you cannot collect today.',
       })
       return
     }
 
-    // 1. Handle conflict negotiation reply if currently negotiating
+    // 1. Conflict negotiation reply
     if (parsedPlan?.conflictState === 'negotiating') {
       if (/^(?:yes|yeah|ok|okay|sure|can|i can|leave early)/i.test(text)) {
         onAcceptEarlyLeave()
@@ -206,7 +140,7 @@ export function ReturnPlanChat({
           toolCalls: [
             { name: 'compute_return_plan', status: 'complete', target: `adjusted ${parsedPlan.leaveByText}` },
           ],
-          text: `Updated. I shifted your departure ${parsedPlan.earlyMinutes} min earlier to ${parsedPlan.leaveByText} so you arrive before ${parsedPlan.safeArrivalText}.`,
+          text: `Saved. Your departure is adjusted ${parsedPlan.earlyMinutes} min earlier to ${parsedPlan.leaveByText} so you arrive before ${parsedPlan.safeArrivalText}.`,
         })
         return
       }
@@ -215,7 +149,7 @@ export function ReturnPlanChat({
         appendMessage('a', {
           sender: 'assistant',
           time: nowLabel,
-          text: `Understood. Arriving around ${parsedPlan.estimatedArrivalText} is past your safe deadline (${parsedPlan.safeArrivalText}). Check with Mailing Room staff or withdraw below to return your physical slip.`,
+          text: `Understood. Arriving around ${parsedPlan.estimatedArrivalText} is past your safe deadline (${parsedPlan.safeArrivalText}). Check with Mailing Room staff or withdraw below.`,
           actionType: 'advisory',
           advisorySnapshot: parsedPlan,
         })
@@ -229,7 +163,7 @@ export function ReturnPlanChat({
         sender: 'assistant',
         time: nowLabel,
         toolCalls: [{ name: 'get_queue_state', status: 'complete', target: `#${currentCalled} called` }],
-        text: `If you cannot collect today, Mailing Room rule QR-09 requires returning physical slip #${registeredNumber} to staff. I can close your monitoring session whenever you are ready.`,
+        text: `If you cannot collect today, Mailing Room rule QR-09 requires returning your physical paper slip #${registeredNumber} to staff.`,
         actionType: 'withdraw',
       })
       return
@@ -249,21 +183,21 @@ export function ReturnPlanChat({
       })
 
       const verdict = whatIfPlan.hasConflict
-        ? `Adding ${extraMins} min pushes your arrival to ${whatIfPlan.estimatedArrivalText}, which is past your safe deadline (${whatIfPlan.safeArrivalText}). Better to head back by ${whatIfPlan.leaveByText} instead.`
-        : `You can take ${extraMins} min and still make it, as long as you leave for Mailing Room 109 by ${whatIfPlan.leaveByText} (safe arrival ${whatIfPlan.safeArrivalText}).`
+        ? `Adding ${extraMins} min pushes your arrival to ${whatIfPlan.estimatedArrivalText}, past your safe deadline (${whatIfPlan.safeArrivalText}). Head back by ${whatIfPlan.leaveByText} instead.`
+        : `You can take ${extraMins} min and still make it if you leave for Mailing Room 109 by ${whatIfPlan.leaveByText} (safe arrival ${whatIfPlan.safeArrivalText}).`
 
       appendMessage('a', {
         sender: 'assistant',
         time: nowLabel,
-        toolCalls: [
-          { name: 'compute_return_plan', status: 'complete', target: `what-if +${extraMins}m` },
-        ],
+        toolCalls: [{ name: 'compute_return_plan', status: 'complete', target: `what-if +${extraMins}m` }],
         text: verdict,
+        candidatePlan: whatIfPlan,
+        candidateRawText: text,
       })
       return
     }
 
-    // 4. General queue status / explanation question
+    // 4. General queue status question
     if (/\b(?:how many|ahead|status|eta|when|why|safe|current|called)\b/i.test(text) && !extractTimeMinutes(text)) {
       const planNote = parsedPlan
         ? ` Your leave-by time is ${parsedPlan.leaveByText} (safe arrival before ${parsedPlan.safeArrivalText}).`
@@ -273,30 +207,27 @@ export function ReturnPlanChat({
         time: nowLabel,
         toolCalls: [
           { name: 'get_queue_state', status: 'complete', target: `#${currentCalled} called` },
-          { name: 'compute_eta', status: 'complete', target: '3:35-3:50 PM' },
         ],
-        text: `Counter is at #${currentCalled}, so ${numbersAhead} numbers are ahead of #${registeredNumber} (estimated call 3:35-3:50 PM).${planNote}`,
+        text: `Counter is at #${currentCalled}, so ${numbersAhead} numbers are ahead of #${registeredNumber}.${planNote}`,
       })
       return
     }
 
-    // 5. Contextual Return Plan parsing for the simulated demo only.
+    // 5. Contextual Return Plan parsing
     const parsedTime = extractTimeMinutes(text)
     const parsedWalk = extractWalkContext(text)
 
-    // Case A: User gave time only (e.g. "blo 9:00" or "free at 3:20"), no walk/location yet
     if (parsedTime && !parsedWalk && !parsedPlan?.walkMinutes) {
       setPendingAvailability(parsedTime)
       appendMessage('a', {
         sender: 'assistant',
         time: nowLabel,
         toolCalls: [{ name: 'parse_constraints', status: 'complete', target: `free ${parsedTime.label}` }],
-        text: `Got it, you are free from ${parsedTime.label}. Where are you walking from (for example Block C, D6, or Library), or how many minutes does the walk take?`,
+        text: `Got it, you are free from ${parsedTime.label}. Where are you walking from (e.g. Block C, D6, Library), or how many minutes is the walk?`,
       })
       return
     }
 
-    // Case B: User answered the follow-up with location or walking minutes
     if (!parsedTime && parsedWalk && pendingAvailability) {
       const nextPlan = buildReturnPlanFromParts({
         availableTotalMins: pendingAvailability.mins,
@@ -309,8 +240,8 @@ export function ReturnPlanChat({
 
       const locText = parsedWalk.locationLabel ? ` from ${parsedWalk.locationLabel}` : ''
       const reply = nextPlan.hasConflict
-        ? `With a ${nextPlan.walkMinutes}-minute walk${locText}, freeing up at ${nextPlan.availableText} puts you around ${nextPlan.estimatedArrivalText}, past safe arrival (${nextPlan.safeArrivalText}). Can you leave ${nextPlan.earlyMinutes} min early at ${nextPlan.leaveByText}?`
-        : `Plan updated${locText} (${nextPlan.walkMinutes} min walk). Leave by ${nextPlan.leaveByText} to arrive safely before ${nextPlan.safeArrivalText}.`
+        ? `With a ${nextPlan.walkMinutes}-min walk${locText}, freeing up at ${nextPlan.availableText} puts arrival around ${nextPlan.estimatedArrivalText}, past safe arrival (${nextPlan.safeArrivalText}). Can you leave ${nextPlan.earlyMinutes} min early at ${nextPlan.leaveByText}?`
+        : `Plan saved${locText} (${nextPlan.walkMinutes} min walk). Leave by ${nextPlan.leaveByText} to arrive safely before ${nextPlan.safeArrivalText}.`
 
       appendMessage('a', {
         sender: 'assistant',
@@ -322,14 +253,14 @@ export function ReturnPlanChat({
         text: reply,
         actionType: nextPlan.hasConflict ? 'negotiate' : undefined,
         conflictSnapshot: nextPlan.hasConflict ? nextPlan : undefined,
+        planSaved: !nextPlan.hasConflict,
       })
       return
     }
 
-    // Case C: User gave time (and either walk/location or already has walkMinutes) or gave location/walk only
     if (parsedTime || parsedWalk) {
       const finalTime = parsedTime ?? {
-        mins: parsedPlan?.availableTotalMins ?? 15 * 60 + 15,
+        mins: parsedPlan?.availableTotalMins ?? getNowTotalMins(),
         label: parsedPlan?.availableText ?? 'Now',
       }
       const finalWalk = parsedWalk?.walkMinutes ?? parsedPlan?.walkMinutes ?? 10
@@ -346,8 +277,8 @@ export function ReturnPlanChat({
 
       const locPhrase = finalLoc ? ` from ${finalLoc}` : ''
       const reply = nextPlan.hasConflict
-        ? `You are free at ${nextPlan.availableText}${locPhrase} (${nextPlan.walkMinutes} min walk), which would get you there around ${nextPlan.estimatedArrivalText}. Safe arrival is ${nextPlan.safeArrivalText}. Can you leave ${nextPlan.earlyMinutes} min early at ${nextPlan.leaveByText}?`
-        : `Got it${locPhrase}. With a ${nextPlan.walkMinutes}-minute walk and 5-minute buffer, leave by ${nextPlan.leaveByText} to arrive before ${nextPlan.safeArrivalText}.`
+        ? `Free at ${nextPlan.availableText}${locPhrase} (${nextPlan.walkMinutes} min walk) puts arrival around ${nextPlan.estimatedArrivalText}. Safe arrival is ${nextPlan.safeArrivalText}. Can you leave ${nextPlan.earlyMinutes} min early at ${nextPlan.leaveByText}?`
+        : `Plan saved${locPhrase}. With a ${nextPlan.walkMinutes}-min walk and 5-min buffer, leave by ${nextPlan.leaveByText} to arrive before ${nextPlan.safeArrivalText}.`
 
       appendMessage('a', {
         sender: 'assistant',
@@ -359,6 +290,30 @@ export function ReturnPlanChat({
         text: reply,
         actionType: nextPlan.hasConflict ? 'negotiate' : undefined,
         conflictSnapshot: nextPlan.hasConflict ? nextPlan : undefined,
+        planSaved: !nextPlan.hasConflict,
+      })
+      return
+    }
+
+    if (studentToken && studentSessionId && !studentToken.startsWith('stu_')) {
+      import('../api/client.js').then(({ apiRequest }) => {
+        apiRequest(`/api/sessions/${studentSessionId}/message`, {
+          method: 'POST',
+          token: studentToken,
+          body: { text },
+        })
+          .then((res) => {
+            if (res?.reply) {
+              appendMessage('a', { sender: 'assistant', time: 'Just now', text: res.reply })
+            }
+          })
+          .catch(() => {
+            appendMessage('a', {
+              sender: 'assistant',
+              time: nowLabel,
+              text: 'Tell me your schedule or location, e.g. "Lunch at D6 until 3:20" or "What if I take 10 min?".',
+            })
+          })
       })
       return
     }
@@ -366,20 +321,13 @@ export function ReturnPlanChat({
     appendMessage('a', {
       sender: 'assistant',
       time: nowLabel,
-      text: 'I did not quite catch your timing or location. Try something like "Lunch at D6 until 3:20", "Block C, 10 min walk", or ask "What if I take 15 min?".',
+      text: 'Tell me your schedule or location, e.g. "Lunch at D6 until 3:20" or "What if I take 10 min?".',
     })
   }
 
   return (
     <VStack gap={3} width="100%" minWidth={0}>
-      <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2} width="100%">
-        <Text type="supporting" color="secondary">
-          Ask about your schedule, campus walk, or "what if" scenarios.
-        </Text>
-        <Token label="Context-aware" color="blue" size="sm" />
-      </HStack>
-
-      <ScrollableArea ref={scrollRef} label="Return Plan Assistant conversation" width="100%" height={240} padding={2}>
+      <ScrollableArea ref={scrollRef} label="Return Plan Assistant conversation" width="100%" height={320} padding={1}>
         <ChatMessageList density="compact" align="top">
           {messages.map((msg) => (
             <ChatMessage key={msg.id} sender={msg.sender}>
@@ -391,6 +339,26 @@ export function ReturnPlanChat({
               >
                 {msg.text}
               </ChatMessageBubble>
+              {msg.planSaved && (
+                <HStack gap={2}>
+                  <Token label="Saved to My Return Plan" color="green" size="sm" />
+                </HStack>
+              )}
+              {msg.candidatePlan && !savedMessageIds.has(msg.id) && (
+                <HStack gap={2}>
+                  <Button
+                    label="Save this plan"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => handleSaveCandidatePlan(msg.id, msg.candidatePlan, msg.candidateRawText)}
+                  />
+                </HStack>
+              )}
+              {msg.candidatePlan && savedMessageIds.has(msg.id) && (
+                <HStack gap={2}>
+                  <Token label="Saved to My Return Plan" color="green" size="sm" />
+                </HStack>
+              )}
               {msg.actionType === 'negotiate' && parsedPlan?.conflictState === 'negotiating' && (
                 <Banner
                   status="warning"
@@ -401,13 +369,13 @@ export function ReturnPlanChat({
                     <HStack gap={2} wrap="wrap">
                       <Button
                         label={`Yes, leave at ${msg.conflictSnapshot?.leaveByText ?? parsedPlan.leaveByText}`}
-                        variant="secondary"
+                        variant="primary"
                         size="sm"
                         onClick={() => handleSendMessage('yes')}
                       />
                       <Button
                         label="No, I cannot"
-                        variant="ghost"
+                        variant="secondary"
                         size="sm"
                         onClick={() => handleSendMessage('no')}
                       />
@@ -432,15 +400,15 @@ export function ReturnPlanChat({
                         onClick={onRequestWithdraw}
                       />
                       <Button
-                        label="Cancel"
-                        variant="ghost"
+                        label="Keep ticket"
+                        variant="secondary"
                         size="sm"
                         onClick={() => {
                           setDismissedAdvisoryIds((prev) => new Set(prev).add(msg.id))
                           appendMessage('a', {
                             sender: 'assistant',
                             time: 'Just now',
-                            text: `Okay, keeping Ticket #${registeredNumber} active. You can still check with Mailing Room staff or tell me if your schedule changes.`,
+                            text: `Okay, keeping Ticket #${registeredNumber} active.`,
                           })
                         }}
                       />
@@ -463,12 +431,12 @@ export function ReturnPlanChat({
         </ChatMessageList>
       </ScrollableArea>
 
-      <HStack gap={2} wrap="wrap">
+      <HStack gap={2} wrap="wrap" width="100%">
         {QUICK_PROMPTS.map((prompt) => (
           <Button
             key={prompt}
             label={prompt}
-            variant="ghost"
+            variant="secondary"
             size="sm"
             onClick={() => handleSendMessage(prompt)}
           />
@@ -479,13 +447,13 @@ export function ReturnPlanChat({
         value={draft}
         onChange={setDraft}
         onSubmit={handleSendMessage}
-        placeholder="e.g. Having lunch at D6 until 3:20, or What if I grab coffee?"
-        density="compact"
-        elevation="none"
+        placeholder="e.g. Lunch at D6 until 3:20, or What if I take 10 min?"
+        density="balanced"
+        elevation="low"
       />
 
       <Text type="supporting" color="secondary">
-        Do not enter personal details (name, student ID, or parcel info). Raw text is not stored.
+        Do not enter personal details (name, student ID, or parcel info).
       </Text>
     </VStack>
   )

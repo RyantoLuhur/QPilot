@@ -11,7 +11,7 @@ export function StaffPage({ staffToken, onSignOut, onHome }) {
     <VStack gap={0} width="100%">
       <RoleHeader
         role="staff"
-        summaryLine={`Called #${calledNumber} · Source: Staff panel`}
+        summaryLine={`Main Counter · Serving #${calledNumber}`}
         onSignOut={onSignOut}
         onHome={onHome}
       />
@@ -22,6 +22,7 @@ export function StaffPage({ staffToken, onSignOut, onHome }) {
             staffToken={staffToken}
             calledNumber={calledNumber}
             onCalledNumberChange={setCalledNumber}
+            onSignOut={onSignOut}
           />
         </PageContainer>
       </Center>

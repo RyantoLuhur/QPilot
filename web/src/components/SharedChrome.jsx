@@ -5,7 +5,7 @@ import { Button } from '@astryxdesign/core/Button'
 import { Section } from '@astryxdesign/core/Section'
 import { AlertDialog } from '@astryxdesign/core/AlertDialog'
 
-export function RoleHeader({ role, sessionId, summaryLine, onSignOut, onHome }) {
+export function RoleHeader({ role, summaryLine, onSignOut, onHome }) {
   const isStaff = role === 'staff'
 
   const headerContent = (
@@ -15,11 +15,8 @@ export function RoleHeader({ role, sessionId, summaryLine, onSignOut, onHome }) 
           <Heading level={2}>QueuePilot</Heading>
           <Token label={isStaff ? 'Staff' : 'Student'} color={isStaff ? 'teal' : 'blue'} size="sm" />
           <Token label="SIMULATED DATA" color="gray" size="sm" />
-          {!isStaff && sessionId && (
-            <Token label={`Session ${sessionId}`} color="default" size="sm" />
-          )}
           {isStaff && summaryLine && (
-            <Text type="supporting" color="secondary">
+            <Text type="body" color="secondary">
               {summaryLine}
             </Text>
           )}
@@ -92,9 +89,9 @@ export function ConfirmDialog({
   )
 }
 
-export function PageContainer({ children }) {
+export function PageContainer({ children, maxWidth = 1200 }) {
   return (
-    <VStack gap={6} padding={6} maxWidth={1120} width="100%">
+    <VStack gap={5} padding={5} maxWidth={maxWidth} width="100%">
       {children}
     </VStack>
   )

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { VStack, HStack } from '@astryxdesign/core/Layout'
 import { Grid } from '@astryxdesign/core/Grid'
 import { Card } from '@astryxdesign/core/Card'
@@ -19,9 +19,8 @@ import {
   ConfirmDialog,
 } from './SharedChrome.jsx'
 import { ReturnPlanAssistantModal } from './ReturnPlanAssistantModal.jsx'
-import { buildReturnPlanFromParts } from './returnPlanUtils.js'
+import { buildReturnPlanFromParts, formatClockMinutes, getNowTotalMins } from './returnPlanUtils.js'
 import { apiRequest, ApiClientError, subscribeQueueRealtime, urlBase64ToUint8Array } from '../api/client.js'
-import './queue-status.css'
 
 const SAMPLE_NOTIFICATIONS = [
   {
@@ -29,20 +28,10 @@ const SAMPLE_NOTIFICATIONS = [
     type: 'Leave-by reminder',
     mode: 'Agent',
     color: 'blue',
-    time: '3:15 PM',
+    time: 'Just now',
     channel: 'Web Push + In-app',
-    text: 'Leave by 3:17 PM to reach Mailing Room 109 before your safe arrival deadline (3:32 PM).',
-    why: 'Proactive check: your leave-by time (3:17 PM) is approaching based on current queue pace.',
-  },
-  {
-    id: 'n2',
-    type: 'Info update',
-    mode: 'Rules',
-    color: 'gray',
-    time: '3:06 PM',
-    channel: 'In-app',
-    text: 'Queue #27 called. Estimated call window for #42 is 3:35–3:50 PM (15 numbers ahead).',
-    why: 'Initial ETA range computed after ticket verification.',
+    text: 'Leave soon to reach Mailing Room 109 before your safe arrival deadline.',
+    why: 'Your leave-by time is approaching based on current queue pace.',
   },
 ]
 
@@ -53,8 +42,11 @@ function formatIsoTime(isoStr) {
   return d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
 }
 
-function SyncSkeleton({ width, height }) {
-  return <span className="qp-sync-skeleton" style={{ width, height }} aria-hidden="true" />
+function getHumanConfidenceLabel(conf) {
+  const lower = (conf || 'medium').toLowerCase()
+  if (lower === 'high') return 'Estimate: high accuracy'
+  if (lower === 'low') return 'Estimate: early (refines as queue moves)'
+  return 'Estimate: fairly accurate'
 }
 
 export function StudentView({
@@ -70,23 +62,36 @@ export function StudentView({
   const [liveSourceLevel, setLiveSourceLevel] = useState(isDemo ? 3 : 1)
   const [liveConfidence, setLiveConfidence] = useState('Medium')
   const [liveFreshnessState, setLiveFreshnessState] = useState('fresh')
-  const [liveEtaText, setLiveEtaText] = useState('Calculating...')
-  const [isQueueSyncing, setIsQueueSyncing] = useState(false)
+  const [liveEtaText, setLiveEtaText] = useState(null)
   const [liveAsOfText, setLiveAsOfText] = useState(() =>
     new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true }),
   )
-  const [liveActiveNumbers, setLiveActiveNumbers] = useState([])
+  const [liveActiveNumbers, setLiveActiveNumbers] = useState([1])
 
-  const currentCalled = demoCalledNumber ?? liveCalledNumber ?? (isLiveApi ? 0 : 1)
+  const currentCalled = demoCalledNumber ?? liveCalledNumber ?? 1
   const claimedNum = queueNumber ? String(queueNumber) : null
   const registeredNumber = isDemo ? (demoRegisteredNumber ? String(demoRegisteredNumber) : '42') : claimedNum
+  const registeredInt = registeredNumber ? Number.parseInt(registeredNumber, 10) : 0
+  const numbersAhead = Math.max(0, registeredInt - currentCalled)
+  const progressPct = registeredInt > 0 ? Math.min(100, Math.round((currentCalled / registeredInt) * 100)) : 0
+
+  // Always compute a human-friendly fallback ETA instead of showing "Calculating..."
+  const estimatedMinsAway = Math.max(1, numbersAhead * 3)
+  const fallbackWindow = useMemo(() => {
+    if (numbersAhead === 0) return 'Now'
+    const nowMins = getNowTotalMins()
+    const low = formatClockMinutes(nowMins + Math.max(1, Math.round(numbersAhead * 2.5)))
+    const high = formatClockMinutes(nowMins + Math.max(2, Math.round(numbersAhead * 3.5)))
+    return `${low}–${high}`
+  }, [numbersAhead])
+  const displayedEtaWindow = liveEtaText || fallbackWindow
 
   const [isAssistantOpen, setIsAssistantOpen] = useState(false)
   const [parsedPlan, setParsedPlan] = useState(() =>
     isDemo
       ? buildReturnPlanFromParts({
-          availableTotalMins: 15 * 60,
-          availableText: '3:00 PM',
+          availableTotalMins: getNowTotalMins(),
+          availableText: 'Now',
           walkMinutes: 10,
           locationLabel: 'Block C',
         })
@@ -96,15 +101,16 @@ export function StudentView({
   const [notifications, setNotifications] = useState(() => {
     if (isDemo) return SAMPLE_NOTIFICATIONS
     if (claimedNum) {
+      const aheadInit = Math.max(0, Number(claimedNum) - currentCalled)
       return [
         {
           id: 'init-1',
-          type: 'Info update',
+          type: 'Queue update',
           mode: 'Rules',
           color: 'gray',
           time: 'Just now',
           channel: 'In-app',
-          text: `Ticket verified for #${claimedNum}. Current called is #${currentCalled} (15 numbers ahead).`,
+          text: `Ticket #${claimedNum} verified. Counter is at #${currentCalled} (${aheadInit} ahead).`,
           why: 'Initial status update after claiming your physical ticket code.',
         },
       ]
@@ -114,11 +120,12 @@ export function StudentView({
 
   const [reportInput, setReportInput] = useState('')
   const [reportFeedback, setReportFeedback] = useState(null)
-  const [freshnessText, setFreshnessText] = useState('Updated 1 min ago')
+  const [freshnessText, setFreshnessText] = useState('Updated just now')
 
   const [pushState, setPushState] = useState('default')
   const [openWhyId, setOpenWhyId] = useState(null)
-  const [showSecondaryActions, setShowSecondaryActions] = useState(false)
+  const [showTechDetails, setShowTechDetails] = useState(false)
+  const [showMoreOptions, setShowMoreOptions] = useState(false)
 
   const [isWithdrawOpen, setIsWithdrawOpen] = useState(false)
   const [isWithdrawn, setIsWithdrawn] = useState(false)
@@ -126,21 +133,39 @@ export function StudentView({
   const [modalNotif, setModalNotif] = useState(null)
   const seenNotifIdsRef = useRef(new Set(notifications.map((n) => n.id)))
   const hasLoadedNotifsRef = useRef(false)
-  const queueSyncSequenceRef = useRef(0)
+
+  // Group identical notifications (e.g. multiple test alerts) so the feed stays clean
+  const groupedNotifications = useMemo(() => {
+    const groups = []
+    const byKey = new Map()
+    for (const n of notifications) {
+      const key = `${n.type}::${n.text}`
+      if (byKey.has(key)) {
+        const existing = byKey.get(key)
+        existing.count += 1
+      } else {
+        const entry = { ...n, count: 1 }
+        byKey.set(key, entry)
+        groups.push(entry)
+      }
+    }
+    return groups
+  }, [notifications])
 
   const refreshSession = useCallback(async () => {
     if (!isLiveApi) return
-    const syncSequence = ++queueSyncSequenceRef.current
-    setIsQueueSyncing(true)
     try {
-      const view = await apiRequest(`/api/sessions/${studentSessionId}?fast=1`, { token: studentToken })
-      if (syncSequence !== queueSyncSequenceRef.current) return
+      const [view, notifRes] = await Promise.all([
+        apiRequest(`/api/sessions/${studentSessionId}`, { token: studentToken }),
+        apiRequest(`/api/sessions/${studentSessionId}/notifications`, { token: studentToken }),
+      ])
       if (view.queue) {
         if (view.queue.called_number != null) setLiveCalledNumber(view.queue.called_number)
-        else setLiveCalledNumber((current) => current ?? 1)
-        if (Array.isArray(view.queue.active_numbers)) setLiveActiveNumbers(view.queue.active_numbers)
         if (view.queue.source?.level != null) setLiveSourceLevel(view.queue.source.level)
         if (view.queue.freshness) setLiveFreshnessState(view.queue.freshness)
+        if (Array.isArray(view.queue.active_numbers) && view.queue.active_numbers.length > 0) {
+          setLiveActiveNumbers(view.queue.active_numbers)
+        }
         const qt = formatIsoTime(view.queue.queue_time)
         if (qt) setLiveAsOfText(qt)
         setFreshnessText(view.queue.stale ? 'Older than 5 min' : 'Updated just now')
@@ -149,18 +174,12 @@ export function StudentView({
         const low = formatIsoTime(view.eta.low)
         const high = formatIsoTime(view.eta.high)
         if (low && high) setLiveEtaText(`${low}–${high}`)
-        else {
-          const point = formatIsoTime(view.eta.point)
-          setLiveEtaText(point ? `Around ${point}` : 'Estimate unavailable')
-        }
         if (view.eta.confidence) {
           const c = view.eta.confidence
           setLiveConfidence(c.charAt(0).toUpperCase() + c.slice(1))
         }
       } else if (view.eta_unavailable_reason === 'number_already_called') {
         setLiveEtaText('Number called')
-      } else {
-        setLiveEtaText('Estimate unavailable')
       }
       if (view.session?.status === 'withdrawn') setIsWithdrawn(true)
       if (view.plan && view.plan.leave_by) {
@@ -185,51 +204,39 @@ export function StudentView({
                 : 'none',
         })
       }
-      apiRequest(`/api/sessions/${studentSessionId}/notifications`, { token: studentToken })
-        .then((notifRes) => {
-          if (syncSequence !== queueSyncSequenceRef.current || !Array.isArray(notifRes.notifications) || notifRes.notifications.length === 0) return
-          const mapped = notifRes.notifications.map((n) => ({
-            id: n.id,
-            type: n.type,
-            mode: n.mode,
-            color: n.type === 'urgent' || n.type === 'called' ? 'orange' : n.type === 'leave_by' ? 'blue' : 'gray',
-            time: formatIsoTime(n.queue_time) || 'Just now',
-            channel: n.push_status === 'sent' ? 'Web Push + In-app' : 'In-app',
-            text: n.text,
-            why: n.reason,
-          }))
-          if (hasLoadedNotifsRef.current) {
-            const newest = mapped.find((m) => !seenNotifIdsRef.current.has(m.id))
-            if (newest) setModalNotif(newest)
-          }
-          mapped.forEach((m) => seenNotifIdsRef.current.add(m.id))
-          hasLoadedNotifsRef.current = true
-          setNotifications(mapped)
-        })
-        .catch(() => {})
-    } catch {
-      // Keep last known UI state if backend is offline or unreachable
-      if (syncSequence === queueSyncSequenceRef.current) {
-        setLiveEtaText((current) => current === 'Calculating...' ? 'Estimate unavailable · retrying' : current)
+      if (Array.isArray(notifRes.notifications) && notifRes.notifications.length > 0) {
+        const mapped = notifRes.notifications.map((n) => ({
+          id: n.id,
+          type: n.type,
+          mode: n.mode,
+          color: n.type === 'urgent' || n.type === 'called' ? 'orange' : n.type === 'leave_by' ? 'blue' : 'gray',
+          time: formatIsoTime(n.queue_time) || 'Just now',
+          channel: n.push_status === 'sent' ? 'Web Push + In-app' : 'In-app',
+          text: n.text,
+          why: n.reason,
+        }))
+        if (hasLoadedNotifsRef.current) {
+          const newest = mapped.find((m) => !seenNotifIdsRef.current.has(m.id))
+          if (newest) setModalNotif(newest)
+        }
+        mapped.forEach((m) => seenNotifIdsRef.current.add(m.id))
+        hasLoadedNotifsRef.current = true
+        setNotifications(mapped)
       }
-    } finally {
-      if (syncSequence === queueSyncSequenceRef.current) setIsQueueSyncing(false)
+    } catch {
+      // Keep last known UI state if backend is unreachable
     }
   }, [isLiveApi, studentSessionId, studentToken])
 
   useEffect(() => {
     const handleRealtimeUpdate = (payload) => {
-      // SSE sends called_number; same-browser staff updates send number after
-      // the server confirms call_next. Ignore unrelated affected ticket numbers.
-      const calledNumber = payload?.called_number ?? (payload?.action === 'call_next' ? payload.number : null)
-      if (calledNumber != null) {
-        setLiveCalledNumber(Number(calledNumber))
-        if (Array.isArray(payload.active_numbers)) setLiveActiveNumbers(payload.active_numbers)
-        else if (payload.action === 'call_next') setLiveActiveNumbers([Number(calledNumber)])
+      if (payload?.number != null) {
+        setLiveCalledNumber(Number(payload.number))
+        setLiveActiveNumbers([Number(payload.number)])
         setFreshnessText('Updated just now')
       }
       if (isLiveApi) {
-        refreshSession()
+        setTimeout(() => refreshSession(), 400)
       }
     }
 
@@ -255,15 +262,7 @@ export function StudentView({
     }
   }, [isLiveApi, studentToken, refreshSession])
 
-  const registeredInt = registeredNumber ? Number.parseInt(registeredNumber, 10) : 0
-  const numbersAhead = currentCalled > 0 ? Math.max(0, registeredInt - currentCalled) : null
-  const progressPct = registeredInt > 0 && currentCalled > 0 ? Math.min(100, Math.round((currentCalled / registeredInt) * 100)) : 0
-
   const handleAssistantPlanResolved = async (nextPlan, rawMessage) => {
-    if (isLiveApi && !rawMessage) {
-      await refreshSession()
-      return
-    }
     setParsedPlan(nextPlan)
     if (isLiveApi && rawMessage) {
       apiRequest(`/api/sessions/${studentSessionId}/message`, {
@@ -296,13 +295,13 @@ export function StudentView({
     setNotifications((prev) => [
       {
         id: `sc-${Date.now()}`,
-        type: 'Self-correction',
+        type: 'Plan adjusted',
         mode: 'Agent',
         color: 'green',
         time: 'Just now',
         channel: 'In-app',
         text: `Return plan adjusted. Leave by ${parsedPlan.leaveByText} to arrive before ${parsedPlan.safeArrivalText}.`,
-        why: `Self-correcting conflict resolution: shifted departure ${parsedPlan.earlyMinutes} min earlier to stay within D_safe.`,
+        why: `Shifted departure ${parsedPlan.earlyMinutes} min earlier to stay within safe arrival deadline.`,
       },
       ...prev,
     ])
@@ -332,7 +331,7 @@ export function StudentView({
         time: 'Just now',
         channel: 'In-app',
         text: `Arriving around ${parsedPlan.estimatedArrivalText} exceeds safe arrival (${parsedPlan.safeArrivalText}). Check with staff or withdraw.`,
-        why: 'Student unable to leave early; issued conflict advisory per PRD 4.2.',
+        why: 'Student unable to leave early; issued conflict advisory.',
       },
       ...prev,
     ])
@@ -395,8 +394,8 @@ export function StudentView({
       color: 'blue',
       time: 'Just now',
       channel: 'In-app Modal',
-      text: `Test notification for #${registeredNumber}. Queue alerts will pop up clearly in this modal.`,
-      why: 'Triggered manually via Send test notification.',
+      text: `Test notification for #${registeredNumber}. Queue alerts will pop up clearly like this.`,
+      why: 'Triggered manually from developer test controls.',
     }
     seenNotifIdsRef.current.add(testItem.id)
     setNotifications((prev) => [testItem, ...prev])
@@ -416,7 +415,7 @@ export function StudentView({
           token: studentToken,
           body: { number: parsed },
         })
-        setReportFeedback({ type: 'success', message: `Reported #${parsed}. Marked as student-reported (awaiting confirmation).` })
+        setReportFeedback({ type: 'success', message: `Reported #${parsed}. Thank you for helping keep the queue accurate.` })
         setReportInput('')
         refreshSession()
         return
@@ -428,7 +427,7 @@ export function StudentView({
       }
     }
     if (parsed < currentCalled) {
-      setReportFeedback({ type: 'error', message: `Rejected: number cannot be lower than last known (${currentCalled}).` })
+      setReportFeedback({ type: 'error', message: `Rejected: number cannot be lower than last known (#${currentCalled}).` })
       return
     }
     const maxPlausible = Math.max(currentCalled + 15, registeredInt)
@@ -436,7 +435,7 @@ export function StudentView({
       setReportFeedback({ type: 'error', message: `Rejected: jump exceeds plausible range (max #${maxPlausible}).` })
       return
     }
-    setReportFeedback({ type: 'success', message: `Reported #${parsed}. Marked as student-reported (awaiting confirmation).` })
+    setReportFeedback({ type: 'success', message: `Reported #${parsed}. Thank you for helping keep the queue accurate.` })
     setReportInput('')
   }
 
@@ -467,13 +466,13 @@ export function StudentView({
     setNotifications((prev) => [
       {
         id: `wd-${Date.now()}`,
-        type: 'Withdraw Coach',
+        type: 'Session withdrawn',
         mode: 'Agent',
         color: 'orange',
         time: 'Just now',
         channel: 'In-app',
-        text: `Session closed as withdrawn. Step 1: Return physical slip #${registeredNumber} to Mailing Room 109 staff. Step 2: Request a new ticket if you still need to collect today.`,
-        why: 'Proactive Withdraw Coach guided session closure and physical slip return per Mailing Room rule QR-09.',
+        text: `Session closed. Please return physical slip #${registeredNumber} to Mailing Room 109 staff.`,
+        why: 'Session closed per Mailing Room rule QR-09.',
       },
       ...prev,
     ])
@@ -487,12 +486,12 @@ export function StudentView({
         <Banner
           status="warning"
           collapsible={false}
-          title="Possible missed turn · Withdraw Coach"
-          description={`Subsequent numbers have been called (#${currentCalled} vs your #${registeredNumber}). Your turn may have been missed. Check with Mailing Room staff, or withdraw now and return your physical slip for a new number.`}
+          title="Your turn may have been missed"
+          description={`Counter is at #${currentCalled} (past your #${registeredNumber}). Check with Mailing Room staff, or withdraw and return your paper slip for a new number.`}
           endContent={
             <HStack gap={2} wrap="wrap">
               <Button
-                label="Withdraw & guide me"
+                label="Withdraw my number"
                 variant="destructive"
                 size="sm"
                 onClick={() => setIsWithdrawOpen(true)}
@@ -500,7 +499,7 @@ export function StudentView({
               {isDemo && showPossibleMissed && (
                 <Button
                   label="Hide preview"
-                  variant="ghost"
+                  variant="secondary"
                   size="sm"
                   onClick={() => setShowPossibleMissed(false)}
                 />
@@ -515,86 +514,107 @@ export function StudentView({
           status="info"
           collapsible={false}
           title="Session withdrawn"
-          description={`Session closed. Step 1: Return physical slip #${registeredNumber} to Mailing Room 109 staff. Step 2: Request a new ticket if you still need to collect today.`}
+          description={`Please hand your physical paper slip #${registeredNumber} back to Mailing Room 109 staff, and take a new number if you still need to collect today.`}
         />
       )}
 
-      <Section variant="surface" padding={4}>
+      {/* Clear Top Context + Labeled Progress */}
+      <Section variant="surface" padding={5}>
         <VStack gap={3}>
           <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
-            <HStack gap={2} vAlign="center" wrap="wrap">
-              <Heading level={3}>Ticket #{registeredNumber}</Heading>
-              {isDemo ? (
-                <Token label="Demo simulation" color="gray" size="sm" />
-              ) : (
-                <Token label="Ticket verified" color="green" size="sm" />
-              )}
-              {isWithdrawn && <Token label="Withdrawn" color="orange" size="sm" />}
-            </HStack>
-            <Text type="supporting" color="secondary">
-              {numbersAhead === null ? <SyncSkeleton width={108} height={12} /> : numbersAhead === 0 ? 'Your turn is up' : `${numbersAhead} numbers ahead of you`}
-            </Text>
+            <VStack gap={1}>
+              <Heading level={1}>Parcel Collection Queue · Mailing Room 109</Heading>
+              <Text type="body" color="secondary">
+                Your position: #{registeredNumber} · {numbersAhead === 0 ? 'Your turn is up now' : `${numbersAhead} numbers ahead of you (about ${estimatedMinsAway} min)`}
+              </Text>
+            </VStack>
+            <Token
+              label={isWithdrawn ? 'Withdrawn' : isDemo ? 'Demo simulation' : 'Active ticket'}
+              color={isWithdrawn ? 'orange' : isDemo ? 'gray' : 'green'}
+              size="sm"
+            />
           </HStack>
-          {currentCalled === 0 ? <SyncSkeleton width="100%" height={8} /> : <ProgressBar value={progressPct} max={100} />}
+          <ProgressBar
+            label={`Queue progress (#${currentCalled} called out of your #${registeredNumber})`}
+            value={progressPct}
+            max={100}
+            hasValueLabel
+            formatValueLabel={() => `Called #${currentCalled} / Your #${registeredNumber}`}
+          />
         </VStack>
       </Section>
 
-      <Grid columns={isDemo ? 1 : { minWidth: 340, max: 2 }} gap={isDemo ? 4 : 5} align="start">
+      <Grid columns={isDemo ? 1 : { minWidth: 320, max: 2 }} gap={isDemo ? 4 : 5} align="start">
+        {/* Left Column: ETA & Primary Return Plan CTA */}
         <VStack gap={isDemo ? 4 : 5}>
           <Card padding={6}>
-            <VStack gap={5}>
+            <VStack gap={4}>
               <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
                 <Heading level={2}>Queue Status & ETA</Heading>
-                <HStack gap={2} wrap="wrap">
-                  <SourceBadge level={liveSourceLevel} />
-                  <ConfidenceChip level={liveConfidence} />
-                </HStack>
+                <Button
+                  label={showTechDetails ? 'Hide details' : 'Details'}
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setShowTechDetails((prev) => !prev)}
+                />
               </HStack>
 
               <HStack hAlign="between" wrap="wrap" gap={6}>
                 <VStack gap={1}>
-                  <Text type="supporting" color="secondary">
-                    Current called
+                  <Text type="label" color="secondary">
+                    Now serving
                   </Text>
                   <Heading level={3} type="display-2">
-                    {currentCalled === 0 ? <SyncSkeleton width={70} height={38} /> : `#${currentCalled}`}
+                    #{currentCalled}
                   </Heading>
-                  <Text type="supporting" color="secondary">
-                    {currentCalled === 0 ? <>Main Counter · Serving <SyncSkeleton width={42} height={10} /></> : `Main Counter · Serving #${liveActiveNumbers[0] ?? currentCalled}`}
+                  <Text type="body" color="secondary">
+                    Main Counter · #{liveActiveNumbers[0] ?? currentCalled}
                   </Text>
                 </VStack>
 
                 <VStack gap={1}>
-                  <Text type="supporting" color="secondary">
+                  <Text type="label" color="secondary">
                     Estimated call window
                   </Text>
                   <Heading level={3} type="display-2">
-                    {currentCalled === 0 ? <SyncSkeleton width={220} height={38} /> : liveEtaText}
+                    {displayedEtaWindow}
                   </Heading>
-                  <Text type="supporting" color="secondary">
-                    {numbersAhead === null ? <SyncSkeleton width={144} height={10} /> : `${numbersAhead} numbers ahead · as of ${liveAsOfText}`}
+                  <Text type="body" color="secondary">
+                    {numbersAhead === 0
+                      ? 'Report to Mailing Room 109 now'
+                      : `About ${estimatedMinsAway} min away · refines as queue moves`}
                   </Text>
                 </VStack>
               </HStack>
 
+              {showTechDetails && (
+                <>
+                  <Divider />
+                  <HStack gap={2} wrap="wrap" vAlign="center">
+                    <SourceBadge level={liveSourceLevel} />
+                    <ConfidenceChip level={liveConfidence} />
+                    <FreshnessLabel text={`${freshnessText} (as of ${liveAsOfText})`} state={liveFreshnessState} />
+                  </HStack>
+                </>
+              )}
+
               <Divider />
 
               <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-                <HStack gap={2} vAlign="center">
-                  <FreshnessLabel text={freshnessText} state={liveFreshnessState} />
-                  {isQueueSyncing && <SyncSkeleton width={38} height={8} />}
-                </HStack>
+                <Text type="body" color="secondary">
+                  {getHumanConfidenceLabel(liveConfidence)} · {freshnessText}
+                </Text>
                 {isDemo ? (
                   <Button
-                    label={showPossibleMissed ? 'Hide missed-turn preview' : 'Preview possible missed turn'}
-                    variant="ghost"
+                    label={showPossibleMissed ? 'Hide missed-turn preview' : 'Preview missed turn'}
+                    variant="secondary"
                     size="sm"
                     onClick={() => setShowPossibleMissed((prev) => !prev)}
                   />
                 ) : (
                   <Button
                     label="Refresh"
-                    variant="ghost"
+                    variant="secondary"
                     size="sm"
                     onClick={() => {
                       setFreshnessText('Updated just now')
@@ -606,43 +626,33 @@ export function StudentView({
             </VStack>
           </Card>
 
+          {/* Primary Feature Card: My Return Plan */}
           <Card padding={6}>
             <VStack gap={4}>
               <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-                <HStack gap={2} vAlign="center" wrap="wrap">
-                  <Heading level={2}>My Return Plan</Heading>
-                  {parsedPlan?.conflictState === 'negotiating' && (
-                    <Token label="Conflict" color="orange" size="sm" />
-                  )}
-                  {parsedPlan?.conflictState === 'resolved' && (
-                    <Token label="Adjusted" color="green" size="sm" />
-                  )}
-                  {parsedPlan?.conflictState === 'advisory' && (
-                    <Token label="Conflict advisory" color="orange" size="sm" />
-                  )}
-                </HStack>
-                <Button
-                  label="Ask AI Assistant"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setIsAssistantOpen(true)}
-                />
+                <Heading level={2}>My Return Plan</Heading>
+                {parsedPlan?.conflictState === 'negotiating' && (
+                  <Token label="Schedule conflict" color="orange" size="sm" />
+                )}
+                {parsedPlan?.conflictState === 'resolved' && (
+                  <Token label="Adjusted" color="green" size="sm" />
+                )}
+                {parsedPlan?.conflictState === 'advisory' && (
+                  <Token label="Likely late" color="orange" size="sm" />
+                )}
               </HStack>
 
               {parsedPlan ? (
                 <VStack gap={3}>
-                  <HStack gap={2} wrap="wrap">
-                    <Token label={`Available from: ${parsedPlan.availableText}`} color="default" size="sm" />
-                    {parsedPlan.locationLabel && (
-                      <Token label={`From: ${parsedPlan.locationLabel}`} color="blue" size="sm" />
-                    )}
-                    <Token label={`Travel: ${parsedPlan.walkMinutes} min`} color="default" size="sm" />
-                    <Token label={`Buffer: ${parsedPlan.bufferMinutes} min`} color="default" size="sm" />
-                  </HStack>
+                  <Text type="body">
+                    {numbersAhead === 0
+                      ? 'Your number is up. Head to Mailing Room 109 now.'
+                      : `Your turn is about ${estimatedMinsAway} min away. Leave by ${parsedPlan.leaveByText}.`}
+                  </Text>
 
                   <HStack hAlign="between" wrap="wrap" gap={4}>
                     <VStack gap={1}>
-                      <Text type="supporting" color="secondary">
+                      <Text type="label" color="secondary">
                         Leave by
                       </Text>
                       <Heading level={3} type="display-3">
@@ -650,7 +660,7 @@ export function StudentView({
                       </Heading>
                     </VStack>
                     <VStack gap={1}>
-                      <Text type="supporting" color="secondary">
+                      <Text type="label" color="secondary">
                         Arrive by (latest safe time)
                       </Text>
                       <Heading level={3} type="display-3">
@@ -659,23 +669,31 @@ export function StudentView({
                     </VStack>
                   </HStack>
 
-                  <Text type="supporting" color="secondary">
-                    {parsedPlan.conflictState === 'negotiating'
-                      ? `Schedule conflict detected (${parsedPlan.availableText} vs ${parsedPlan.leaveByText}). Open AI Assistant to adjust or withdraw.`
-                      : parsedPlan.conflictState === 'advisory'
-                        ? `Arriving at ${parsedPlan.estimatedArrivalText} exceeds safe arrival (${parsedPlan.safeArrivalText}). Check with staff or withdraw in AI Assistant.`
-                        : `Leave by ${parsedPlan.leaveByText} to arrive before ${parsedPlan.safeArrivalText} with a ${parsedPlan.walkMinutes}-minute walk and ${parsedPlan.bufferMinutes}-minute safety margin.`}
-                  </Text>
+                  <HStack gap={2} wrap="wrap">
+                    <Token label={`Free: ${parsedPlan.availableText}`} color="default" size="sm" />
+                    {parsedPlan.locationLabel && (
+                      <Token label={`From: ${parsedPlan.locationLabel}`} color="blue" size="sm" />
+                    )}
+                    <Token label={`Walk: ${parsedPlan.walkMinutes} min`} color="default" size="sm" />
+                    <Token label={`Buffer: ${parsedPlan.bufferMinutes} min`} color="default" size="sm" />
+                  </HStack>
+
+                  <HStack hAlign="start">
+                    <Button
+                      label="Plan when to head back"
+                      variant="primary"
+                      onClick={() => setIsAssistantOpen(true)}
+                    />
+                  </HStack>
                 </VStack>
               ) : (
                 <VStack gap={3} hAlign="start">
-                  <Text type="supporting" color="secondary">
-                    No return plan set yet. Open the AI Assistant to share where you are or when you are free.
+                  <Text type="body" color="secondary">
+                    Tell QueuePilot where you are on campus or when your class ends so we can alert you at the exact time to walk back.
                   </Text>
                   <Button
-                    label="Set plan with AI Assistant"
-                    variant="secondary"
-                    size="sm"
+                    label="Plan when to head back"
+                    variant="primary"
                     onClick={() => setIsAssistantOpen(true)}
                   />
                 </VStack>
@@ -684,145 +702,163 @@ export function StudentView({
           </Card>
         </VStack>
 
+        {/* Right Column: Notifications + More Options (balanced height) */}
         <VStack gap={isDemo ? 4 : 5}>
-          <Card padding={isDemo ? 5 : 6}>
+          <Card padding={6}>
             <VStack gap={4}>
               <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-                <Heading level={2}>Notifications</Heading>
-                <Token
-                  label={`Push: ${pushState === 'granted' ? 'Enabled' : pushState === 'denied' ? 'Blocked (in-app fallback)' : 'Not enabled'}`}
-                  color={pushState === 'granted' ? 'green' : pushState === 'denied' ? 'orange' : 'gray'}
-                  size="sm"
-                />
-              </HStack>
-
-              <HStack gap={2} wrap="wrap">
-                {pushState !== 'granted' && (
-                  <Button
-                    label="Enable push notifications"
-                    variant="secondary"
-                    size="sm"
-                    onClick={handleEnablePush}
-                  />
-                )}
-                {pushState === 'granted' && (
-                  <>
+                <Heading level={2}>Alerts & Notifications</Heading>
+                <HStack gap={2}>
+                  {pushState !== 'granted' ? (
                     <Button
-                      label="Send test notification"
+                      label="Enable alerts"
                       variant="secondary"
                       size="sm"
-                      onClick={handleSendTestPush}
+                      onClick={handleEnablePush}
                     />
+                  ) : (
                     <Button
-                      label="Remove my subscription"
-                      variant="ghost"
+                      label="Turn off alerts"
+                      variant="secondary"
                       size="sm"
                       onClick={handleUnsubscribePush}
                     />
-                  </>
-                )}
+                  )}
+                </HStack>
               </HStack>
 
               {pushState === 'denied' && (
-                <Text type="supporting" color="secondary">
-                  Browser push is blocked. Allow notifications in site settings, or rely on this in-app list.
+                <Text type="body" color="secondary">
+                  Browser notifications are blocked. You will still see alerts right here in-app.
                 </Text>
               )}
 
               <Divider />
 
-              {notifications.length === 0 ? (
-                <Text type="supporting" color="secondary">
-                  No notifications yet. Alerts will appear here when your leave-by time or turn approaches.
+              {groupedNotifications.length === 0 ? (
+                <Text type="body" color="secondary">
+                  No alerts yet. We will notify you here when your leave-by time or turn approaches.
                 </Text>
               ) : (
                 <List hasDividers density="balanced">
-                  {notifications.map((notif) => (
+                  {groupedNotifications.map((n) => (
                     <ListItem
-                      key={notif.id}
-                      itemKey={notif.id}
+                      key={n.id}
+                      itemKey={n.id}
                       label={
-                        <VStack gap={1}>
-                          <HStack gap={2} vAlign="center" wrap="wrap">
-                            <Token label={notif.type} color={notif.color} size="sm" />
-                            <Token label={notif.mode ?? 'Rules'} color={notif.mode === 'Agent' ? 'blue' : 'default'} size="sm" />
-                            <Text type="supporting" color="secondary">
-                              {notif.time} · {notif.channel}
-                            </Text>
-                          </HStack>
-                          <Text type="body">{notif.text}</Text>
-                        </VStack>
+                        <HStack gap={2} vAlign="center" wrap="wrap">
+                          <Text type="body" weight="semibold">{n.type}</Text>
+                          {n.count > 1 && <Token label={`×${n.count}`} color="gray" size="sm" />}
+                          <Text type="supporting" color="secondary">{n.time}</Text>
+                        </HStack>
                       }
                       description={
-                        openWhyId === notif.id ? (
-                          <Text type="supporting" color="secondary">
-                            Why: {notif.why}
-                          </Text>
-                        ) : undefined
+                        <VStack gap={2}>
+                          <Text type="body">{n.text}</Text>
+                          {openWhyId === n.id && (
+                            <Text type="supporting" color="secondary">
+                              Why: {n.why}
+                            </Text>
+                          )}
+                        </VStack>
                       }
                       endContent={
                         <Button
-                          label={openWhyId === notif.id ? 'Hide' : 'Why?'}
-                          variant="ghost"
+                          label={openWhyId === n.id ? 'Hide' : 'Why?'}
+                          variant="secondary"
                           size="sm"
-                          onClick={() => setOpenWhyId(openWhyId === notif.id ? null : notif.id)}
+                          onClick={() => setOpenWhyId((prev) => (prev === n.id ? null : n.id))}
                         />
                       }
                     />
                   ))}
                 </List>
               )}
+
+              {(isDemo || showTechDetails) && (
+                <>
+                  <Divider />
+                  <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
+                    <Text type="supporting" color="secondary">
+                      Developer alert test
+                    </Text>
+                    <Button
+                      label="Send test notification"
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleSendTestPush}
+                    />
+                  </HStack>
+                </>
+              )}
             </VStack>
           </Card>
 
-          <Section variant="surface" padding={4}>
-            <VStack gap={4}>
-              <HStack hAlign="between" vAlign="center" wrap="wrap" gap={2}>
-                <Text type="label" weight="semibold" color="secondary">
-                  More options (Report or Withdraw)
-                </Text>
+          <Card padding={5}>
+            <VStack gap={3}>
+              <HStack hAlign="between" vAlign="center">
+                <Heading level={3}>More options</Heading>
                 <Button
-                  label={showSecondaryActions ? 'Hide' : 'Show'}
-                  variant="ghost"
+                  label={showMoreOptions ? 'Hide' : 'Open'}
+                  variant="secondary"
                   size="sm"
-                  onClick={() => setShowSecondaryActions((prev) => !prev)}
+                  onClick={() => setShowMoreOptions((prev) => !prev)}
                 />
               </HStack>
 
-              {showSecondaryActions && (
+              {!showMoreOptions ? (
+                <Text type="body" color="secondary">
+                  Report the number on the Mailing Room screen, or withdraw if you cannot collect today.
+                </Text>
+              ) : (
                 <VStack gap={4}>
                   <Divider />
                   <VStack gap={2}>
-                    <Heading level={3}>Report displayed number</Heading>
-                    <Text type="supporting" color="secondary">
-                      Help update the queue by typing the number shown on the Mailing Room display.
+                    <Text type="body" weight="semibold">
+                      Help update the queue for everyone
+                    </Text>
+                    <Text type="body" color="secondary">
+                      Passing by Mailing Room 109? Enter the number currently shown on the display screen to keep ETAs accurate for other students.
                     </Text>
                     <HStack gap={2} vAlign="end" wrap="wrap">
                       <TextInput
-                        label="Displayed number"
+                        label="Number on screen"
                         value={reportInput}
                         onChange={(val) => {
                           setReportInput(val)
                           if (reportFeedback) setReportFeedback(null)
                         }}
-                        placeholder="e.g. 29"
+                        placeholder="e.g. 28"
                         size="sm"
-                        status={reportFeedback ? { type: reportFeedback.type, message: reportFeedback.message } : undefined}
+                        status={
+                          reportFeedback
+                            ? {
+                                type: reportFeedback.type === 'error' ? 'error' : 'info',
+                                message: reportFeedback.message,
+                              }
+                            : undefined
+                        }
                         onEnter={handleReport}
                       />
-                      <Button label="Report" variant="secondary" size="sm" onClick={handleReport} />
+                      <Button
+                        label="Report"
+                        variant="secondary"
+                        size="sm"
+                        isDisabled={!reportInput.trim()}
+                        onClick={handleReport}
+                      />
                     </HStack>
                   </VStack>
 
                   <Divider />
 
-                  <HStack hAlign="between" vAlign="center" wrap="wrap" gap={3}>
-                    <VStack gap={1} maxWidth={300}>
-                      <Heading level={3}>Unable to collect?</Heading>
-                      <Text type="supporting" color="secondary">
-                        Close your monitoring session and return your physical number to staff.
-                      </Text>
-                    </VStack>
+                  <VStack gap={2} hAlign="start">
+                    <Text type="body" weight="semibold">
+                      Unable to collect today?
+                    </Text>
+                    <Text type="body" color="secondary">
+                      Withdraw your monitoring session and hand your physical paper slip back to Mailing Room staff so the queue stays accurate.
+                    </Text>
                     <Button
                       label="Withdraw my number"
                       variant="destructive"
@@ -830,11 +866,11 @@ export function StudentView({
                       isDisabled={isWithdrawn}
                       onClick={() => setIsWithdrawOpen(true)}
                     />
-                  </HStack>
+                  </VStack>
                 </VStack>
               )}
             </VStack>
-          </Section>
+          </Card>
         </VStack>
       </Grid>
 
@@ -858,7 +894,7 @@ export function StudentView({
         isOpen={isWithdrawOpen}
         onOpenChange={setIsWithdrawOpen}
         title="Withdraw queue session?"
-        description="Your monitoring session will close as withdrawn. Please return your physical queue number to Mailing Room staff."
+        description="Your monitoring session will close as withdrawn. Please return your physical paper slip to Mailing Room staff."
         actionLabel="Confirm withdraw"
         onAction={handleConfirmWithdraw}
       />
@@ -892,7 +928,7 @@ export function StudentView({
                   <Text type="label" weight="semibold" color="secondary">
                     Why?
                   </Text>
-                  <Text type="supporting" color="secondary">
+                  <Text type="body" color="secondary">
                     {modalNotif.why}
                   </Text>
                 </VStack>
