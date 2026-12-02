@@ -80,6 +80,15 @@ def test_agent_parser_rejects_prompt_injected_invented_numbers(monkeypatch):
     assert greeting.used_llm is True
     assert reply == "Hi! I am QueuePilot, your queue assistant."
 
+    capped, _fallback_reply = handle_message(
+        "Who are you?",
+        snapshot,
+        ToolContext("session", "queue", now),
+        {"allow_llm_message_parse": False, "llm_block_reason": "session_cap"},
+    )
+    assert capped.llm_calls == 0
+    assert capped.llm_status == "session_cap"
+
 
 def test_student_text_is_redacted_before_provider_prompt():
     import importlib

@@ -507,6 +507,7 @@ def post_session_message(
             request_id, session_ref, deterministic.intent, llm_config_status,
         )
         llm_allowed = should_parse_with_llm
+        llm_block_reason: str | None = None
         if should_parse_with_llm:
             ip_h = hash_ip(request.client.host if request.client else None)
             with conn.cursor() as cur:
@@ -516,9 +517,18 @@ def post_session_message(
                 usage_row = cur.fetchone()
             session_cap = int(cfg.get("llm_calls_per_session", 5))
             day_cap = int(cfg.get("llm_calls_per_day", 500))
-            if (int((budget_row or {}).get("llm_calls_used", 0)) >= session_cap
-                    or int((usage_row or {}).get("calls", 0)) >= day_cap):
+            session_calls_used = int((budget_row or {}).get("llm_calls_used", 0))
+            daily_calls_used = int((usage_row or {}).get("calls", 0))
+            session_cap_hit = session_calls_used >= session_cap
+            daily_cap_hit = daily_calls_used >= day_cap
+            if session_cap_hit or daily_cap_hit:
                 llm_allowed = False
+                if session_cap_hit and daily_cap_hit:
+                    llm_block_reason = "session_and_daily_cap"
+                elif session_cap_hit:
+                    llm_block_reason = "session_cap"
+                else:
+                    llm_block_reason = "daily_cap"
             else:
                 check_rate_limit(conn, f"llm:{ip_h}", int(cfg.get("llm_calls_per_ip_hour", 20)), 3600)
                 with conn.cursor() as cur:
@@ -535,13 +545,20 @@ def post_session_message(
                     if cur.fetchone() is None:
                         cur.execute("UPDATE sessions SET llm_calls_used = greatest(0, llm_calls_used - 1) WHERE id = %s", (session_id,))
                         llm_allowed = False
+                        llm_block_reason = "daily_cap_race"
         message_cfg["allow_llm_message_parse"] = llm_allowed
+        if llm_block_reason:
+            message_cfg["llm_block_reason"] = llm_block_reason
         response_mode = "Agent" if llm_allowed else ("Rules fallback" if needs_message_llm else "Rules")
         if needs_message_llm and not llm_allowed:
             logger.warning(
-                "stage=llm_not_started request_id=%s session_ref=%s reason=%s",
+                "stage=llm_not_started request_id=%s session_ref=%s reason=%s session_calls=%s session_cap=%s daily_calls=%s daily_cap=%s",
                 request_id, session_ref,
-                "budget_blocked" if llm_config_status == "ready" else llm_config_status,
+                llm_block_reason or llm_config_status,
+                session_calls_used if should_parse_with_llm else "unknown",
+                session_cap if should_parse_with_llm else "unknown",
+                daily_calls_used if should_parse_with_llm else "unknown",
+                day_cap if should_parse_with_llm else "unknown",
             )
         snap, _, _ = build_snapshot_and_engine(conn, sdict, q_now, cfg, llm_allowed=llm_allowed)
         ctx = ToolContext(session_id=session_id, queue_id=queue_id, t_now=q_now, trace_id=request_id)

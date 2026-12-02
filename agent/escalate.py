@@ -207,7 +207,7 @@ def handle_message(
     if needs_llm and not configured:
         parsed = replace(parsed, llm_status="not_configured")
     elif needs_llm and not llm_allowed:
-        parsed = replace(parsed, llm_status="budget_blocked")
+        parsed = replace(parsed, llm_status=str(config.get("llm_block_reason") or "budget_blocked"))
     if needs_llm and configured and llm_allowed:
         # Student text is untrusted data. The model may classify and phrase only;
         # Python validates the JSON and all returned numbers before use.
